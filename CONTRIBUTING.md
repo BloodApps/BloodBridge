@@ -13,7 +13,7 @@ Thank you for helping. Contributions are released under the [MIT license](LICENS
 
 You need:
 
-- Linux on an x86-64 processor
+- Linux on an x86-64 processor with AVX2
 - Bash and `curl`
 - Clang 16 or newer. Set `BLOOD_CC` if it is not the `clang` on your `PATH`.
 - Perl, for the Git hooks
@@ -41,6 +41,8 @@ A new Blood version needs a new `toolchain` in `workspace.blood` and new checksu
 - `blood lint` reports a warning
 - a test fails
 - the program does not build
+
+It leaves out `probes/`, which is for throwaway experiments and not part of the app.
 
 Give a package only the rights in `caps` that it needs. Add a test for what you add or fix.
 

@@ -8,6 +8,14 @@ BloodBridge is a planned Linux desktop app that will give people who use [Blood 
 
 Linux comes first. The app is written in [Blood](https://blood-lang.org/).
 
+## Work on it
+
+```sh
+./check.sh
+```
+
+Runs every check and builds the program. [CONTRIBUTING.md](CONTRIBUTING.md) says what you need.
+
 ## What it cannot do yet
 
 Everything it is planned for:
