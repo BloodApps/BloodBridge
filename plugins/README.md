@@ -1,8 +1,10 @@
 # plugins
 
-A package for [Blood apps](https://bloodapps.org) that will run plugins written by their users.
+A package for [Blood apps](https://bloodapps.org) that runs plugins written by their users. A plugin is a folder with a manifest and a Lua script. It runs in a sandbox: it has no files, system or network, it gets only the rights the user allowed, and every call has limits.
 
-**Status: reads plugins, cannot run them yet.**
+Installing plugins, a catalogue, screens and storing approvals are not part of the package.
+
+[A plugin folder](#a-plugin-folder), [the manifest](#the-manifest-format-1), [for plugin authors](#for-plugin-authors), [for apps](#for-apps), [not covered](#not-covered).
 
 ## A plugin folder
 
@@ -13,7 +15,7 @@ A package for [Blood apps](https://bloodapps.org) that will run plugins written 
 
 Other files in the folder are ignored.
 
-`plugins.load(path)` reads the folder and checks the manifest. It does not look at what the script says. The folder and both files must not be links. The folders above `path` are not checked.
+`plugins.load(path)` reads the folder and checks the manifest. It does not look at what the script says. The folder and both files must not be links. The folders above `path` are not checked. An empty `path` is refused; it does not mean the current folder.
 
 ## The manifest, format 1
 
@@ -54,7 +56,160 @@ Unknown keys and keys given twice are refused.
 
 One list holds everything a plugin wants in an app. A right that starts with `before_` or `after_` is a hook: it lets the plugin see that action. Every other right is an app function of the same name. A menu entry needs no right.
 
+## For plugin authors
+
+`main.lua` defines global functions with fixed names:
+
+| Function | Called | May return |
+|---|---|---|
+| `menu_<id>()` | when the user picks the menu entry `<id>` | `nil` or `{ message = "text" }` |
+| `before_<action>(data)` | before the app does `<action>` | `nil`, or `{ cancel = "reason" }` to stop it |
+| `after_<action>(data)` | after the app did `<action>` | `nil` or `{ message = "text" }` |
+
+The app says which actions and app functions it has, and what `data` holds.
+
+A returned table has exactly that one key, with a text that is not blank. The user sees it as one line of at most 200 bytes; line breaks and tabs become spaces, other control characters are removed, and the rest is cut off. Any other return value is a bad reply: the action goes on and the app gets a report. The same happens when the function is missing, fails or reaches a limit.
+
+### App functions
+
+An app function is a global, such as `song_read()`. One that the user did not allow is `nil`. It can be called only from inside your functions, not at the top level of the script.
+
+It takes up to 8 arguments: `nil`, booleans, numbers and UTF-8 text of at most 65,536 bytes each. Control characters except tab and line feed, and marks that change the writing direction, are removed from text. It can return any value. When it does not work, its error is `'song_read' failed` (with its own name), without any text from the app.
+
+### What the script can use
+
+The script runs in the [`lua` package of Blood](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/lua), a Lua 5.1 interpreter. `io`, `os`, `require`, `load`, `dofile`, `debug`, `package` and coroutines do not exist.
+
+- Every call starts from nothing: globals are not kept between calls.
+- `print` does nothing.
+- `math.random` gives the same numbers in every call.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Interpreter steps, for each of: compiling the script, running its top level, running the function | 1,000,000 |
+| Memory of one call | 16 MiB |
+| Lua tables in one call | 65,536 |
+| Call depth | 100 |
+| Calls of app functions in one call, refused ones included | 100 |
+
+Reaching a limit ends the call, and `pcall` cannot catch it.
+
+### Example
+
+The `manifest.json` above, with this `main.lua`, for a made-up app whose `song_read()` returns `{ text = .. }` and whose `save` action passes `{ title = .. }`:
+
+```lua
+function menu_count()
+  local n = 0
+  for _ in string.gmatch(song_read().text, "%S+") do
+    n = n + 1
+  end
+  return { message = "Words: " .. n }
+end
+
+function before_save(data)
+  if data.title == "" then
+    return { cancel = "The song has no title." }
+  end
+end
+```
+
+## For apps
+
+### Add the package
+
+```blood
+Package {
+    name: "song"
+    // What the app may use itself. `.Fs` is needed to give it to the package.
+    caps: [.Fs, .Stdio]
+    deps: [
+        // `.Fs` is for reading plugin folders.
+        Dep { name: "plugins", source: .Git { url: "https://github.com/BloodApps/BloodBridge.git", rev: "<commit>", path: "plugins" }, caps: [.Fs] }
+    ]
+}
+```
+
+Put the full hash of a commit for `<commit>`, then run `blood pkg lock`. The package uses the `lua` package of the app's own compiler version, so run `blood pkg update` after changing that version.
+
+### Use it
+
+You implement `plugins.App` with a `layer` that holds the functions your app offers. This program offers one:
+
+```blood
+namespace song
+
+priv layer Songs(title: str, text: str): plugins.App {
+    fn call(function: str, _args: [plugins.Value]) -> plugins.Value fails { plugins.Refused } {
+        match function {
+            "song_read" => .Record([
+                plugins.Field { name: "title", value: .Text(title.clone()) },
+                plugins.Field { name: "text", value: .Text(text.clone()) },
+            ]),
+            _ => { fail plugins.Refused {} }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { plugins.LoadError, plugins.AddError } {
+    let p = plugins.load("word_count")?
+    // Show the user the plugin's name and these rights, and go on only if they agree.
+    let .Some(part) = p.part("song") else { return }
+    std.sys.Stdio.eprintln("${p.manifest().name} wants: ${std.text.join(part.rights.clone(), ", ")}")
+    let .Some(approval) = p.approve("song") else { return }
+    // Store `std.json.encode<plugins.Approval>(approval)` for the next start.
+
+    // Every right your app knows, hooks included.
+    let r = plugins.Runner.new("song", ["song_read", "before_save"])
+    r.add(p, approval)?
+    let song: plugins.Value = .Record([plugins.Field { name: "title", value: .Text("") }])
+    provide { Songs("My song", "one two three") } {
+        for item in r.menu() {
+            let out = r.run_menu(item.plugin, item.id)
+            for m in out.messages { std.sys.Stdio.eprintln("${m.plugin_name}: ${m.text}") }
+        }
+        let verdict = r.before("save", song)
+        for x in verdict.problems { std.sys.Stdio.eprintln("${x.plugin_name}: ${x.function} did not work: ${x.detail}") }
+        if verdict.cancel is .Some(c) { std.sys.Stdio.eprintln("${c.plugin_name}: ${c.text}") }
+    }
+}
+```
+
+With the example plugin in the folder `word_count`, it prints:
+
+```
+Word count wants: song_read, before_save
+Word count: Words: 3
+Word count: The song has no title.
+```
+
+### The flow
+
+1. `plugins.load(path)` reads the plugin.
+2. Show the user `p.part(app).rights`. If they agree, `p.approve(app)` makes an `Approval` of all of them. Store it.
+3. `Runner.new(app, offered)`, then `add` each plugin with its stored approval. At most 20 fit in one runner. `add` grants the rights that the plugin wants and the approval holds.
+4. `menu`, `run_menu`, `before` and `after` run the plugins. `before` asks them in the order they were added and stops at the first cancel. `after` takes the name of the action, as `before` does.
+
+After an update, `add` fails with `Changed`. Ask the user if `p.new_rights(old)` is not empty. If it is empty, you may store a new approval without asking, but only if your app or the hub made the update itself.
+
+### Rules for apps
+
+- Never offer keys, sign-ins, files or web access through `App`.
+- Pass single fields to plugins, not whole records. This holds for what `App.call` returns and for `data`.
+- A right whose meaning grows gets a new name, so that the user is asked again.
+- Store approvals outside the plugin's folder.
+- Show the texts of plugins as plain text, with the plugin's name.
+- Show problems to the user.
+- After a cancel, let the user do the action anyway or switch the plugin off.
+- Do not call a runner from `App.call`. The compiler refuses it for the runner that is running; do not reach for a second one.
+- Keep app functions fast: the step limit does not cover them.
+- Keep `data` small: it counts against the memory limit of the call.
+
 ## Errors
+
+`load` and `Plugin.from_bytes`:
 
 | `LoadError` | Meaning |
 |---|---|
@@ -64,3 +219,28 @@ One list holds everything a plugin wants in an app. A right that starts with `be
 | `UnknownFormat { format }` | the manifest has another format than 1 |
 
 The package returns data, not messages. The app words the error for its user.
+
+`Runner.add` checks in this order:
+
+| `AddError` | Meaning |
+|---|---|
+| `WrongApp` | the manifest has no part for this app |
+| `NotApproved` | the approval is for another app or plugin |
+| `Changed { new_rights }` | the files differ from the approved ones |
+| `NotOffered { right }` | this app does not know the right |
+| `AlreadyAdded` | a plugin with this `id` is in the runner |
+| `TooMany` | the runner holds 20 plugins |
+| `BadScript { detail }` | the script does not compile within the limits |
+
+A call of a plugin that does not work never stops the action. It is listed in `problems`, with the plugin, the function and a `detail` in English for plugin authors:
+
+| `ProblemKind` | Meaning |
+|---|---|
+| `Limit` | a limit was reached |
+| `Failed` | the script failed, or the function is missing |
+| `BadReply` | the function returned something else than allowed; `detail` is empty |
+
+## Not covered
+
+- A bug in the interpreter that traps would end the app; Blood cannot catch a trap. No such case is known.
+- The package was checked on Linux x86-64 only. Android was not checked.

@@ -1,0 +1,27 @@
+namespace plugins
+
+/// What the user allowed. The app or the hub stores it, outside the plugin's folder.
+@derive(std.Json, Eq, Show)
+pub struct Approval {
+    /// The app the user allowed the plugin in.
+    pub app: str
+    /// The `id` of the plugin.
+    pub plugin: str
+    /// The [[plugins.Plugin.digest]] of the files the user allowed.
+    pub digest: str
+    /// The app functions and hooks the user allowed.
+    pub rights: Vec<str>
+}
+
+/// An approval of all rights the plugin wants in `app`, or `.None` if it does not name
+/// that app. Make one only when the user agreed.
+pub fn Plugin.approve(p: Plugin, app: str) -> Option<Approval> {
+    let .Some(part) = p.part(app) else { return .None }
+    .Some(Approval { app: app.clone(), plugin: p.manifest.id.clone(), digest: p.digest(), rights: part.rights.clone() })
+}
+
+/// The rights the plugin wants now in the app of `old` that `old` does not hold.
+pub fn Plugin.new_rights(p: Plugin, old: Approval) -> Vec<str> {
+    let .Some(part) = p.part(old.app) else { return [] }
+    part.rights.filter { r => !old.rights.contains(r) }
+}

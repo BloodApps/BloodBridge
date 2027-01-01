@@ -1,0 +1,62 @@
+namespace plugins
+
+/// The longest text, in bytes, that a plugin may pass to an app function.
+priv const MAX_TEXT: u64 = 65_536
+
+/// A value that goes between an app and a plugin.
+pub enum Value {
+    /// Nothing, `nil` in Lua.
+    Nil
+    /// A boolean.
+    Bool(bool)
+    /// A number.
+    Num(f64)
+    /// A text.
+    Text(str)
+    /// A table with the keys 1, 2, 3 and so on.
+    List(Vec<Value>)
+    /// A table with text keys.
+    Record(Vec<Field>)
+}
+
+/// One entry of a [[plugins.Value.Record]].
+pub struct Field {
+    /// The key.
+    pub name: str
+    /// What the key holds.
+    pub value: Value
+}
+
+/// An argument of a plugin: `nil`, a boolean, a number or UTF-8 text of at most `MAX_TEXT`
+/// bytes, which is cleaned. `.None` for everything else.
+priv fn from_lua(v: lua.Value) -> Option<Value> {
+    match v {
+        .Nil => .Some(.Nil),
+        .Bool(b) => .Some(.Bool(b)),
+        .Num(n) => .Some(.Num(n)),
+        .Str(bytes) => {
+            if bytes.len() > MAX_TEXT { return .None }
+            let .Some(text) = v.to_str() else { return .None }
+            .Some(.Text(clean(text, false, MAX_TEXT)))
+        }
+        .Table(_) => .None,
+        .Function => .None,
+    }
+}
+
+priv fn to_lua(v: Value) -> lua.Value {
+    match v {
+        .Nil => .Nil,
+        .Bool(b) => .Bool(b),
+        .Num(n) => .Num(n),
+        .Text(text) => lua.Value.from_str(text),
+        .List(items) => {
+            let out: Vec<lua.Entry> = []
+            for i in 0..items.len() {
+                out.push(lua.Entry { key: .Num((i + 1).to_f64()), value: to_lua(items[i]) })
+            }
+            .Table(out)
+        }
+        .Record(fields) => .Table(fields.map { f => lua.Entry { key: lua.Value.from_str(f.name), value: to_lua(f.value) } }),
+    }
+}

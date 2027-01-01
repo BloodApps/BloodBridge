@@ -1,0 +1,45 @@
+namespace plugins
+
+/// The most arguments a plugin may pass to an app function.
+priv const MAX_ARGS: u64 = 8
+
+/// The answer of an app that does not do what a plugin asked for. It carries nothing, so
+/// that no text of the app reaches the plugin.
+@derive(Copy)
+pub struct Refused {}
+
+/// The functions an app offers to plugins. An app implements it with a `layer`.
+pub service App {
+    /// Runs the app function `function`. It is only called for a right the user allowed.
+    /// `args` holds at most 8 values, each nothing, a boolean, a number or a text.
+    fn call(function: str, args: [Value]) -> Value fails { Refused }
+}
+
+/// Stands between a script and the app for one call of a plugin, so that the count of app
+/// function calls starts at zero each time.
+priv layer Gate(granted: Vec<str>): lua.Host needs { App } {
+    let calls: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn call(name: str, args: [lua.Value]) -> Vec<lua.Value> fails { lua.Error } {
+        let n = std.sync.Shared.with_mutex(calls) { mut c =>
+            c += 1
+            c
+        }
+        // `pcall` cannot catch an error of this kind.
+        if n > MAX_CALLS { fail lua.Error { kind: .Limit, message: "too many calls of app functions" } }
+        try { pass_to_app(granted, name, args)? } catch { Refused { .. } => { fail lua.Error.host("'$name' failed") } }
+    }
+
+    fn print(_line: str) {}
+}
+
+/// Checks the right again and every argument, then asks the app.
+priv fn pass_to_app(granted: Vec<str>, name: str, args: [lua.Value]) -> Vec<lua.Value> needs { App } fails { Refused } {
+    if !granted.contains(name) || args.len() > MAX_ARGS { fail Refused {} }
+    let plain: Vec<Value> = []
+    for a in args {
+        let .Some(v) = from_lua(a) else { fail Refused {} }
+        plain.push(move v)
+    }
+    [to_lua(App.call(name, plain)?)]
+}

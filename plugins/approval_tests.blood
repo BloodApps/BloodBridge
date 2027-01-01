@@ -1,0 +1,30 @@
+namespace plugins
+
+/// A plugin whose manifest wants `song` and `notes` rights, both given as JSON list bodies.
+priv fn with_rights(song: str, notes: str, script: str) -> Plugin fails { LoadError } {
+    let manifest = "{\"format\":1,\"id\":\"word_count\",\"name\":\"Word count\",\"version\":\"1.0.0\",\"apps\":[{\"app\":\"song\",\"rights\":[$song]},{\"app\":\"notes\",\"rights\":[$notes]}]}"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(script)
+    Plugin.from_bytes(std.bytes.of_str(manifest).view_of(), move bytes)?
+}
+
+test "an approval holds exactly the rights of one app" {
+    let p = with_rights("\"song_read\",\"before_save\"", "\"note_read\"", "")?
+    let .Some(a) = p.approve("song") else { fail LoadError.NotAFolder }
+    assert a.app == "song"
+    assert a.plugin == "word_count"
+    assert a.digest == p.digest()
+    assert a.rights == ["song_read", "before_save"]
+    assert p.approve("other") == .None
+    let stored = std.json.encode<Approval>(a)
+    assert std.json.decode<Approval>(stored)? == a
+}
+
+test "an update shows only its new rights" {
+    let old_plugin = with_rights("\"song_read\"", "", "")?
+    let .Some(old) = old_plugin.approve("song") else { fail LoadError.NotAFolder }
+    let wider = with_rights("\"song_read\",\"before_save\"", "", "")?
+    assert wider.new_rights(old) == ["before_save"]
+    let changed = with_rights("\"song_read\"", "", "x = 1")?
+    assert changed.new_rights(old).is_empty()
+}

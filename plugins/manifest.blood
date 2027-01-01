@@ -79,8 +79,10 @@ pub fn Plugin.part(p: Plugin, app: str) -> Option<view AppPart> {
 
 /// Reads the plugin in the folder `path`: `manifest.json` (at most 16 KiB) and `main.lua`
 /// (at most 256 KiB). Neither the folder nor the two files may be links. The folders above
-/// `path` are not checked.
+/// `path` are not checked. An empty `path` is not the current folder, it is `NotAFolder`.
 pub fn load(path: str) -> Plugin needs { std.sys.Fs } fails { LoadError } {
+    // Normalised, an empty path would be the current folder.
+    if path.is_empty() { fail LoadError.NotAFolder }
     // Without this, a trailing slash would follow a link.
     let folder = std.path.normalize(path)
     let stat = try { std.sys.Fs.lstat(folder)? } catch { std.sys.IoError { .. } => { fail LoadError.NotAFolder } }

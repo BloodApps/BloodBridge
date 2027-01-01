@@ -1,0 +1,382 @@
+/// A made-up app that uses only the public side of the package.
+namespace song_app
+
+priv layer Songs(title: str): plugins.App {
+    fn call(function: str, args: [plugins.Value]) -> plugins.Value fails { plugins.Refused } {
+        match function {
+            "song_read" => .Record([plugins.Field { name: "title", value: .Text(title.clone()) }]),
+            "words" => .List([.Text("one"), .Nil, .Text("three")]),
+            "echo" => match args.len() {
+                0 => .Nil,
+                _ => args[0].clone(),
+            },
+            _ => { fail plugins.Refused {} }
+        }
+    }
+}
+
+/// Every right the app knows.
+priv fn offered() -> Vec<str> {
+    ["song_read", "words", "echo", "broken", "before_save", "after_save"]
+}
+
+/// A plugin named `id` that wants `wanted` and has the menu entry `count`.
+priv fn plugin(id: str, wanted: [str], script: str) -> plugins.Plugin fails { plugins.LoadError } {
+    let rights = std.text.join(wanted.to_vec().map { r => "\"$r\"" }, ",")
+    let manifest = "{\"format\":1,\"id\":\"$id\",\"name\":\"Word count\",\"version\":\"1.0.0\",\"apps\":[{\"app\":\"song\",\"rights\":[$rights],\"menu\":[{\"id\":\"count\",\"title\":\"Count\"}]}]}"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(script)
+    plugins.Plugin.from_bytes(std.bytes.of_str(manifest).view_of(), move bytes)?
+}
+
+priv fn approval(id: str, digest: str, move rights: Vec<str>) -> plugins.Approval {
+    plugins.Approval { app: "song", plugin: id.clone(), digest: digest.clone(), rights }
+}
+
+/// Adds a plugin that wants every right and gets `rights`.
+priv fn add(mut r: plugins.Runner, id: str, script: str, move rights: Vec<str>) fails { plugins.LoadError, plugins.AddError } {
+    let p = plugin(id, offered(), script)?
+    r.add(p, approval(id, p.digest(), move rights))?
+}
+
+priv fn runner_with(script: str, move rights: Vec<str>) -> plugins.Runner fails { plugins.LoadError, plugins.AddError } {
+    let r = plugins.Runner.new("song", offered())
+    add(mut r, "wc", script, move rights)?
+    r
+}
+
+/// A runner whose one plugin was allowed everything.
+priv fn allowed(script: str) -> plugins.Runner fails { plugins.LoadError, plugins.AddError } {
+    runner_with(script, offered())?
+}
+
+priv fn said(text: str) -> plugins.Message {
+    plugins.Message { plugin: "wc", plugin_name: "Word count", text: text.clone() }
+}
+
+/// The one problem of a verdict that let the action go on.
+priv fn problem_of(v: plugins.Verdict) -> Option<plugins.Problem> {
+    if v.cancel.is_some() || v.problems.len() != 1 { return .None }
+    .Some(v.problems[0].clone())
+}
+
+priv fn kind_of(script: str) -> Option<plugins.ProblemKind> needs { plugins.App } fails { plugins.LoadError, plugins.AddError } {
+    let r = allowed(script)?
+    let v = r.before("save", .Nil)
+    problem_of(v).map { move p => p.kind }
+}
+
+test "a plugin adds a menu entry" {
+    let r = allowed("function menu_count() return { message = 'Title: ' .. song_read().title } end")?
+    let menu = r.menu()
+    assert menu.len() == 1
+    assert menu[0].plugin == "wc"
+    assert menu[0].plugin_name == "Word count"
+    assert menu[0].id == "count"
+    assert menu[0].title == "Count"
+    provide { Songs("My song") } {
+        let out = r.run_menu("wc", "count")
+        assert out.messages == [said("Title: My song")]
+        assert out.problems.is_empty()
+        let no_entry = r.run_menu("wc", "other")
+        assert no_entry.messages.is_empty()
+        assert no_entry.problems.is_empty()
+        let no_plugin = r.run_menu("other", "count")
+        assert no_plugin.messages.is_empty()
+        assert no_plugin.problems.is_empty()
+    }
+}
+
+test "a menu entry may say nothing, and a missing function is reported" {
+    let quiet = allowed("function menu_count() end")?
+    let missing = allowed("")?
+    provide { Songs("x") } {
+        let out = quiet.run_menu("wc", "count")
+        assert out.messages.is_empty()
+        assert out.problems.is_empty()
+        let failed = missing.run_menu("wc", "count")
+        assert failed.messages.is_empty()
+        assert failed.problems.len() == 1
+        assert failed.problems[0].function == "menu_count"
+        assert failed.problems[0].kind == .Failed
+    }
+}
+
+test "a hook stops an action with a reason" {
+    let script = """
+        function before_save(data)
+          local all = words()
+          return { cancel = data.name .. " " .. data.parts[1] .. data.parts[3] .. " "
+            .. tostring(data.count) .. " " .. tostring(data.locked) .. " " .. tostring(data.gone)
+            .. " " .. all[1] .. all[3] .. " " .. song_read().title }
+        end
+        """
+    let r = allowed(script)?
+    let data: plugins.Value = .Record([
+        plugins.Field { name: "name", value: .Text("Lied") },
+        plugins.Field { name: "parts", value: .List([.Text("a"), .Nil, .Text("c")]) },
+        plugins.Field { name: "count", value: .Num(2.0) },
+        plugins.Field { name: "locked", value: .Bool(true) },
+        plugins.Field { name: "gone", value: .Nil },
+    ])
+    provide { Songs("x") } {
+        let v = r.before("save", data)
+        assert v.cancel == .Some(said("Lied ac 2 true nil onethree x"))
+        assert v.problems.is_empty()
+        let other = r.before("open", .Nil)
+        assert other.cancel == .None
+        assert other.problems.is_empty()
+    }
+}
+
+test "the first cancel stops the other plugins" {
+    let r = plugins.Runner.new("song", offered())
+    add(mut r, "first", "function before_save() return { cancel = 'first' } end", offered())?
+    add(mut r, "second", "function before_save() error('asked') end", offered())?
+    provide { Songs("x") } {
+        let v = r.before("save", .Nil)
+        assert v.cancel == .Some(plugins.Message { plugin: "first", plugin_name: "Word count", text: "first" })
+        assert v.problems.is_empty()
+    }
+}
+
+test "an after hook gives a hint" {
+    let hint = allowed("function after_save(data) return { message = 'saved ' .. data } end")?
+    let cancel = allowed("function after_save() return { cancel = 'too late' } end")?
+    provide { Songs("x") } {
+        let out = hint.after("save", .Text("one"))
+        assert out.messages == [said("saved one")]
+        assert out.problems.is_empty()
+        let refused = cancel.after("save", .Nil)
+        assert refused.messages.is_empty()
+        assert refused.problems.len() == 1
+        assert refused.problems[0].kind == .BadReply
+        assert refused.problems[0].function == "after_save"
+    }
+}
+
+test "a right that was not allowed is missing" {
+    let named = runner_with("function before_save() return { cancel = type(song_read) .. ' ' .. type(echo) } end", ["echo", "before_save"])?
+    let called = runner_with("function before_save() song_read() end", ["before_save"])?
+    // No VM is made for a hook that was not allowed, so the loop never runs.
+    let unhooked = runner_with("while true do end", ["song_read", "after_save"])?
+    // Allowing more than the plugin wants grants nothing.
+    let narrow = plugins.Runner.new("song", offered())
+    let p = plugin("wc", ["before_save"], "function before_save() return { cancel = type(echo) } end")?
+    narrow.add(p, approval("wc", p.digest(), offered()))?
+    provide { Songs("x") } {
+        assert named.before("save", .Nil).cancel == .Some(said("nil function"))
+        let failed = called.before("save", .Nil)
+        assert problem_of(failed).map { move x => x.kind } == .Some(.Failed)
+        let v = unhooked.before("save", .Nil)
+        assert v.cancel == .None
+        assert v.problems.is_empty()
+        assert narrow.before("save", .Nil).cancel == .Some(said("nil"))
+    }
+}
+
+priv fn add_error(mut r: plugins.Runner, p: plugins.Plugin, a: plugins.Approval) -> Option<plugins.AddError> {
+    match try r.add(p, a) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+test "a plugin runs only as approved" {
+    let wanted = ["song_read", "before_save"]
+    let p = plugin("wc", wanted, "x = 1")?
+    let ok = approval("wc", p.digest(), wanted.to_vec())
+
+    let notes = plugins.Runner.new("notes", offered())
+    assert add_error(mut notes, p, ok) == .Some(.WrongApp)
+
+    let r = plugins.Runner.new("song", offered())
+    let other_app = plugins.Approval { app: "notes", plugin: "wc", digest: p.digest(), rights: wanted.to_vec() }
+    assert add_error(mut r, p, other_app) == .Some(.NotApproved)
+    assert add_error(mut r, p, approval("other", p.digest(), wanted.to_vec())) == .Some(.NotApproved)
+
+    let changed = plugin("wc", wanted, "x = 2")?
+    assert add_error(mut r, changed, ok) == .Some(.Changed { new_rights: [] })
+    let old = plugin("wc", ["song_read"], "x = 1")?
+    assert add_error(mut r, p, approval("wc", old.digest(), ["song_read"])) == .Some(.Changed { new_rights: ["before_save"] })
+
+    let small = plugins.Runner.new("song", ["before_save"])
+    assert add_error(mut small, p, ok) == .Some(.NotOffered { right: "song_read" })
+
+    let broken = plugin("wc", wanted, "function (")?
+    let bad = add_error(mut r, broken, approval("wc", broken.digest(), wanted.to_vec()))
+    let .Some(.BadScript { detail }) = bad else { fail plugins.LoadError.NotAFolder }
+    assert !detail.is_empty()
+    assert r.menu().is_empty()
+
+    assert add_error(mut r, p, ok) == .None
+    assert add_error(mut r, p, ok) == .Some(.AlreadyAdded)
+    assert r.menu().len() == 1
+}
+
+test "a plugin has no system access" {
+    let names = ["io", "os", "require", "load", "loadstring", "loadfile", "dofile", "debug", "package", "getfenv", "coroutine"]
+    let checks = std.text.join(names.to_vec().map { n => "type($n)" }, " .. ' ' .. ")
+    let r = allowed("function before_save() return { cancel = $checks } end")?
+    provide { Songs("x") } {
+        assert r.before("save", .Nil).cancel == .Some(said("nil nil nil nil nil nil nil nil nil nil nil"))
+    }
+}
+
+test "endless loops and too much memory are stopped" {
+    let scripts = [
+        "function before_save() while true do end end",
+        "while true do end function before_save() end",
+        "function before_save() pcall(function() while true do end end) return { cancel = 'went on' } end",
+        "pcall(function() while true do end end) function before_save() return { cancel = 'went on' } end",
+        "function before_save() local s = 'x' while true do s = s .. s end end",
+        "function before_save() local function f() return 1 + f() end f() end",
+        "function before_save() local t = {} while true do t[#t + 1] = {} end end",
+        "function before_save() while true do pcall(song_read) end end",
+        // Ends well within the limits that `lua` has by itself, but not within these.
+        "function before_save() for i = 1, 2000000 do end return { cancel = 'went on' } end",
+    ]
+    provide { Songs("x") } {
+        for script in scripts {
+            assert kind_of(script)? == .Some(.Limit)
+        }
+        // More memory than one call gets, asked for at once.
+        let greedy = allowed("function before_save() local s = string.rep('x', 17000000) end")?
+        assert problem_of(greedy.before("save", .Nil)).map { move p => p.detail } == .Some("script exceeded maximum memory limit")
+    }
+}
+
+test "one call of a plugin may call app functions 100 times" {
+    let full = allowed("function before_save() for i = 1, 100 do song_read() end end")?
+    provide { Songs("x") } {
+        // The count starts again for each call.
+        for i in 0..2 {
+            let v = full.before("save", .Nil)
+            assert v.cancel == .None
+            assert v.problems.is_empty()
+        }
+        // `pcall` does not catch the limit.
+        assert kind_of("function before_save() for i = 1, 101 do pcall(song_read) end return { cancel = 'went on' } end")? == .Some(.Limit)
+        // Refused calls count, too.
+        assert kind_of("function before_save() for i = 1, 101 do pcall(broken) end return { cancel = 'went on' } end")? == .Some(.Limit)
+    }
+}
+
+test "a failing hook lets the action go on and is reported" {
+    let scripts = [
+        "function before_save() error('x') end",
+        "function before_save() error({}) end",
+        "",
+        "function before_save() broken() end",
+        "song_read() function before_save() end",
+    ]
+    provide { Songs("x") } {
+        for script in scripts {
+            let r = allowed(script)?
+            let v = r.before("save", .Nil)
+            let .Some(p) = problem_of(v) else { fail plugins.LoadError.NotAFolder }
+            assert p.kind == .Failed
+            assert p.function == "before_save"
+            assert p.plugin == "wc"
+            assert p.plugin_name == "Word count"
+        }
+        let loud = allowed("function before_save() error('a\\27\\nb') end")?
+        assert problem_of(loud.before("save", .Nil)).map { move p => p.detail } == .Some("a b")
+    }
+}
+
+test "a bad reply lets the action go on and is reported" {
+    let replies = [
+        "false, 'no'",
+        "'no'",
+        "{}",
+        "{ cancel = true }",
+        "{ cancel = 1 }",
+        "{ cancel = '\\27\\n ' }",
+        "{ cancel = '\\255' }",
+        "{ cancel = 'a', x = 1 }",
+        "{ message = 'a' }",
+        "{ 'no' }",
+    ]
+    provide { Songs("x") } {
+        for reply in replies {
+            assert kind_of("function before_save() return $reply end")? == .Some(.BadReply)
+        }
+        assert kind_of("function before_save() local t = {} t.cancel = t return t end")? == .Some(.Failed)
+    }
+}
+
+test "a broken plugin does not stop the next one" {
+    let r = plugins.Runner.new("song", offered())
+    add(mut r, "first", "function before_save() while true do end end", offered())?
+    add(mut r, "second", "function before_save() return { cancel = 'no' } end", offered())?
+    provide { Songs("x") } {
+        let v = r.before("save", .Nil)
+        assert v.cancel == .Some(plugins.Message { plugin: "second", plugin_name: "Word count", text: "no" })
+        assert v.problems.len() == 1
+        assert v.problems[0].plugin == "first"
+        assert v.problems[0].kind == .Limit
+    }
+}
+
+test "shown text is one clean line" {
+    // The Lua escapes are ESC, a line feed and U+202E.
+    let r = allowed("function before_save() return { cancel = 'a\\27\\nb\\226\\128\\174' .. string.rep('ä', 300) } end")?
+    provide { Songs("x") } {
+        assert r.before("save", .Nil).cancel == .Some(said("a b${"ä".repeat(98)}"))
+    }
+}
+
+test "app errors and arguments stay inside" {
+    let script = """
+        local function refused(...)
+          local ok, e = pcall(echo, ...)
+          return not ok and e == "'echo' failed"
+        end
+        function before_save()
+          local ok, e = pcall(broken)
+          assert(not ok and e == "'broken' failed", "app text")
+          assert(refused({}), "table")
+          assert(refused(function() end), "function")
+          assert(refused(1, 2, 3, 4, 5, 6, 7, 8, 9), "9 arguments")
+          assert(refused(string.rep("x", 65537)), "too long")
+          assert(refused("\\255"), "not UTF-8")
+          assert(echo(1, 2, 3, 4, 5, 6, 7, 8) == 1, "8 arguments")
+          assert(echo(string.rep("x", 65536)) == string.rep("x", 65536), "longest")
+          assert(echo("a\\nb\\27c") == "a\\nbc", "line feed")
+          assert(echo(1.5) == 1.5 and echo(true) == true and echo(nil) == nil, "values")
+          return { cancel = "checked" }
+        end
+        """
+    let r = allowed(script)?
+    provide { Songs("x") } {
+        let v = r.before("save", .Nil)
+        assert v.problems == []
+        assert v.cancel == .Some(said("checked"))
+    }
+}
+
+test "calls share nothing" {
+    let script = """
+        count = 0
+        function menu_count()
+          count = count + 1
+          local n = string.len("ab")
+          string.len = function() return 99 end
+          return { message = count .. " " .. n }
+        end
+        """
+    let r = allowed(script)?
+    provide { Songs("x") } {
+        assert r.run_menu("wc", "count").messages == [said("1 2")]
+        assert r.run_menu("wc", "count").messages == [said("1 2")]
+    }
+}
+
+test "a runner takes at most 20 plugins" {
+    let r = plugins.Runner.new("song", offered())
+    for i in 0..20 { add(mut r, "p$i", "", offered())? }
+    let p = plugin("p20", offered(), "")?
+    assert add_error(mut r, p, approval("p20", p.digest(), offered())) == .Some(.TooMany)
+    assert r.menu().len() == 20
+}
