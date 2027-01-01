@@ -1,0 +1,81 @@
+namespace protocol
+
+test "a frame carries its length, highest byte first" {
+    let frame = encode_frame("hi")?
+    assert frame.len() == 6
+    assert frame.view_of()[3] == 2u8
+    assert frame_len(frame.view_of())? == 2
+}
+
+test "a text above the limit is refused on both sides" {
+    let big = std.bytes.Bytes.zeroed(MAX_MESSAGE + 1).into_vec()
+    assert (try encode_frame(std.text.from_utf8_slice(big.view_of())?)).is_err()
+    // 1048577 = 0x00100001
+    let head: Vec<u8> = [0u8, 16u8, 0u8, 1u8]
+    assert (try frame_len(head.view_of())).is_err()
+    let limit: Vec<u8> = [0u8, 16u8, 0u8, 0u8]
+    assert frame_len(limit.view_of())? == MAX_MESSAGE
+}
+
+test "a frame crosses a socket pair and an early close is reported" {
+    provide { std.sys.Net.Live, std.sys.Unix.Live } {
+        let (a, b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move b)
+        send_and_close(move a, "ping")?
+        assert recv_frame(b)?.to_str_range(0, 4)? == "ping"
+        let closed = try {
+            recv_frame(b)?
+            false
+        } catch {
+            FrameError.Closed => true,
+            FrameError.TooLong { .. } => false,
+            std.sys.IoError { .. } => false,
+        }
+        assert closed
+    }
+}
+
+priv fn send_and_close(move fd: std.os.Fd, text: str) needs { std.sys.Net } fails { FrameError, std.sys.IoError } {
+    defer std.sys.Net.close_quiet(move fd)
+    send_frame(fd, text)?
+}
+
+priv fn ask_round_trip(move request: Request) -> bool fails { std.json.Bad } {
+    let text = std.json.encode(Ask { protocol: VERSION, request })
+    let back = std.json.decode<Ask>(text)?
+    back.protocol == VERSION && std.json.encode(back) == text
+}
+
+priv fn answer_round_trip(move reply: Reply) -> bool fails { std.json.Bad } {
+    let text = std.json.encode(Answer { protocol: VERSION, reply })
+    std.json.encode(std.json.decode<Answer>(text)?) == text
+}
+
+priv fn full_state() -> State {
+    State {
+        account: .Some(Account { name: "a" }),
+        providers: [Provider { name: "p", ready: true }],
+        models: [Model { name: "m", detail: "d \"quoted\"\n", running: false }],
+        apps: [App { name: "app", connected: true }],
+        connectors: [Connector { name: "c", on: false }],
+        settings: Settings { theme: "vein", language: .German, mode: .Dark },
+    }
+}
+
+test "every request survives JSON" {
+    assert ask_round_trip(.State)?
+    assert ask_round_trip(.SetSettings { settings: default_settings() })?
+    assert ask_round_trip(.Stop)?
+}
+
+test "every reply survives JSON" {
+    assert answer_round_trip(.State { state: full_state() })?
+    assert answer_round_trip(.Stopping)?
+    assert answer_round_trip(.WrongVersion)?
+    assert answer_round_trip(.Failed { reason: "why" })?
+}
+
+test "the socket lies in its own folder" {
+    assert socket_path("/run/x") == "/run/x/bloodbridge/hub.sock"
+    assert socket_path("/run/x").starts_with(socket_dir("/run/x"))
+}
