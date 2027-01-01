@@ -1,0 +1,54 @@
+namespace plugins
+
+test "clean drops escapes and direction marks" {
+    assert clean("a\u{1b}[31mb\u{202e}c", false, 99) == "a[31mbc"
+    assert clean("a\u{0}\r\u{7f}\u{9f}\u{61c}\u{200e}\u{200f}\u{2028}\u{202a}\u{2066}\u{2069}\u{feff}b", false, 99) == "ab"
+    // Zero-width joiners stay, because scripts and emoji need them.
+    assert clean("a\u{200c}\u{200d}b", true, 99) == "a\u{200c}\u{200d}b"
+}
+
+test "clean makes one line and cuts between characters" {
+    assert clean("ä\nö", true, 99) == "ä ö"
+    assert clean("ä\tö", true, 99) == "ä ö"
+    assert clean("ä\nö", false, 99) == "ä\nö"
+    assert clean("äö", true, 3) == "ä"
+    assert clean("äö", true, 4) == "äö"
+}
+
+test "names and versions are strict" {
+    for name in ["a", "song_read", "a234567890123456789012345678901234567890"] {
+        assert is_name(name)
+    }
+    for name in ["", "A", "_a", "1a", "a-b", "a.b", "../a", "ä", "a2345678901234567890123456789012345678901"] {
+        assert !is_name(name)
+    }
+    for version in ["1.0.0", "123456789.0.0"] {
+        assert is_version(version)
+    }
+    for version in ["1.0", "1.0.0.0", "1..0", "+1.0.0", "1.0.x", "1234567890.0.0"] {
+        assert !is_version(version)
+    }
+}
+
+test "a plain line is short, not blank and already clean" {
+    assert is_plain_line("Wörter zählen", 80)
+    for text in ["", "   ", "a\nb", "a\tb", "a\u{202e}b"] {
+        assert !is_plain_line(text, 80)
+    }
+    assert !is_plain_line("abc", 2)
+}
+
+test "clean drops characters that show nothing" {
+    assert clean("a\u{ad}\u{180e}\u{200b}\u{2060}\u{2064}\u{206a}\u{206f}\u{fff9}\u{fffb}\u{e0000}\u{e0001}\u{e007f}b", true, 99) == "ab"
+}
+
+test "a plain line shows at least one character" {
+    // Spaces, joiners, fillers, variation selectors and marks with nothing to sit on.
+    for text in ["\u{a0}", "\u{2000}\u{200a}", "\u{3000}", "\u{202f}", "\u{200c}\u{200d}", "\u{115f}", "\u{1160}", "\u{2800}", "\u{3164}", "\u{ffa0}", "\u{fe0f}", "\u{e0100}", "\u{34f}", "\u{301}", "\u{64b}", " \u{3164}\u{301} "] {
+        assert !is_plain_line(text, 80)
+    }
+    // Joiners, selectors and marks stay where they belong to something.
+    for text in ["\u{1f469}\u{200d}\u{1f4bb}", "می\u{200c}خواهم", "e\u{301}", "\u{2764}\u{fe0f}", "a\u{3000}", "中"] {
+        assert is_plain_line(text, 80)
+    }
+}
