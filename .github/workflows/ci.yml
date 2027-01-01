@@ -19,3 +19,13 @@ jobs:
     uses: BloodApps/.github/.github/workflows/blood-check.yml@main
     with:
       os: '["ubuntu-24.04"]'
+
+  website:
+    # Builds the pages of site/. The build fails if a text in site/app.json is missing.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sh site/build.sh _site

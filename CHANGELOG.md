@@ -9,5 +9,6 @@ All notable changes to BloodBridge are listed here. The format follows [Keep a C
 - A background service, `bloodbridged`: one per user, started when a program first needs it. It answers over a local socket that only your user can open, and keeps the settings ([how it works](docs/service.md)).
 - A project skeleton: a program that prints `BloodBridge: nothing is built yet`.
 - A package for Blood apps, `plugins`, that reads user plugins and runs them with the rights the user allowed and with limits.
+- A website in English and German that shows what BloodBridge is planned to do. It is not published yet.
 
 [Unreleased]: https://github.com/BloodApps/BloodBridge/commits/main
