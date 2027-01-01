@@ -4,23 +4,26 @@
   "source": "https://github.com/BloodApps/BloodBridge",
   "en": {
     "title": "One hub for all Blood apps",
-    "description": "BloodBridge is a planned Linux desktop app that will give you one place for your account, API keys and connectors in every Blood app. So far there is only a project skeleton and no release.",
+    "description": "BloodBridge is a planned Linux desktop app that will give you one place for your account, API keys and connectors in every Blood app. So far it has a window and a background service. Accounts, keys, models, apps and connectors cannot be added yet, and there is no release.",
     "features": [
+      { "title": "A window", "text": "In English and German, light and dark, with the themes of the Blood apps. The choice is kept." },
+      { "title": "A background service", "text": "It starts when it is needed and keeps running when the window is closed." },
       { "title": "One account", "text": "Sign in once with a BloodApps account.", "planned": true },
       { "title": "API keys in one place", "text": "Store your keys once instead of in every app.", "planned": true },
       { "title": "Connectors", "text": "Connect to outside services from one place.", "planned": true },
       { "title": "Apps that talk to each other", "text": "Blood apps connect with each other over MCP.", "planned": true },
-      { "title": "Plugins", "text": "The format for user plugins is defined and their manifests can be read and checked. Plugins cannot run yet." }
+      { "title": "Plugins", "text": "A package for Blood apps can read user plugins and run them with the rights you allowed and with limits. BloodBridge itself does not use it yet." }
     ],
     "requirements": [
       "Linux on an x86-64 processor with AVX2",
-      "Bash, curl and Clang 16 or newer to build it"
+      "Bash, curl, Git, unzip and Clang 19 or newer with lld to build it",
+      "A Vulkan driver and the development packages of the window (CONTRIBUTING.md lists them)"
     ],
     "try": {
       "steps": [
         "Get the source from GitHub.",
         "Run the checks, which also build the program. Blood is downloaded for you.",
-        "Start it. For now it only says that nothing is built yet."
+        "Start it. A window opens; its lists are still empty."
       ],
       "code": "git clone https://github.com/BloodApps/BloodBridge\ncd BloodBridge\n./check.sh\nbuild/bloodbridge"
     },
@@ -28,23 +31,26 @@
   },
   "de": {
     "title": "Eine Zentrale für alle Blood-Apps",
-    "description": "BloodBridge ist eine geplante Desktop-App für Linux, die dir in allen Blood-Apps einen Ort für Konto, API-Schlüssel und Konnektoren geben soll. Bisher gibt es nur ein Projektgerüst und keine Veröffentlichung.",
+    "description": "BloodBridge ist eine geplante Desktop-App für Linux, die dir in allen Blood-Apps einen Ort für Konto, API-Schlüssel und Konnektoren geben soll. Bisher hat sie ein Fenster und einen Hintergrunddienst. Konten, Schlüssel, Modelle, Apps und Konnektoren lassen sich noch nicht hinzufügen, und es gibt keine Veröffentlichung.",
     "features": [
+      { "title": "Ein Fenster", "text": "Auf Deutsch und Englisch, hell und dunkel, mit den Themes der Blood-Apps. Die Wahl bleibt gespeichert." },
+      { "title": "Ein Hintergrunddienst", "text": "Er startet, wenn er gebraucht wird, und läuft weiter, wenn das Fenster zu ist." },
       { "title": "Ein Konto", "text": "Einmal mit einem BloodApps-Konto anmelden.", "planned": true },
       { "title": "API-Schlüssel an einem Ort", "text": "Schlüssel einmal hinterlegen statt in jeder App.", "planned": true },
-      { "title": "Konnektoren", "text": "Äußere Dienste an einer Stelle anbinden.", "planned": true },
+      { "title": "Konnektoren", "text": "Äussere Dienste an einer Stelle anbinden.", "planned": true },
       { "title": "Apps, die miteinander reden", "text": "Blood-Apps verbinden sich untereinander über MCP.", "planned": true },
-      { "title": "Plugins", "text": "Das Format für eigene Plugins steht, und ihre Manifeste lassen sich lesen und prüfen. Ausführen lassen sich Plugins noch nicht." }
+      { "title": "Plugins", "text": "Ein Paket für Blood-Apps liest eigene Plugins und führt sie mit den erlaubten Rechten und mit Grenzen aus. BloodBridge selbst nutzt es noch nicht." }
     ],
     "requirements": [
       "Linux auf einem x86-64-Prozessor mit AVX2",
-      "Bash, curl und Clang 16 oder neuer zum Bauen"
+      "Bash, curl, Git, unzip und Clang 19 oder neuer mit lld zum Bauen",
+      "Ein Vulkan-Treiber und die Entwicklungspakete des Fensters (siehe CONTRIBUTING.md)"
     ],
     "try": {
       "steps": [
         "Hol dir den Quelltext von GitHub.",
         "Starte die Prüfungen, sie bauen auch das Programm. Blood wird für dich heruntergeladen.",
-        "Starte es. Vorerst sagt es nur, dass noch nichts gebaut ist."
+        "Starte es. Ein Fenster öffnet sich, seine Listen sind noch leer."
       ],
       "code": "git clone https://github.com/BloodApps/BloodBridge\ncd BloodBridge\n./check.sh\nbuild/bloodbridge"
     },
