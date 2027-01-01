@@ -2,9 +2,17 @@ namespace hubprobe.client
 
 const TIMEOUT_MS: i64 = 5000
 
-fn ask(path: str, text: str) -> str needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { hubprobe.FrameError, std.sys.IoError, std.Malformed, std.tasks.Timeout } {
+/// The process that listens on the socket runs as another user, or the user id is unknown.
+@derive(Copy)
+pub struct ForeignServer {}
+
+fn ask(path: str, text: str) -> str needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { hubprobe.FrameError, std.sys.IoError, std.Malformed, std.tasks.Timeout, ForeignServer } {
     let fd = std.sys.Unix.connect(path)?
     defer std.sys.Net.close_quiet(move fd)
+    // Before a byte is sent: whoever listens would get the text.
+    let server = std.os.UnixPeer.uid(std.sys.Unix.peer(fd)?)
+    let .Some(uid) = std.os.current_euid() else { fail ForeignServer {} }
+    if server != uid { fail ForeignServer {} }
     with_timeout(std.time.millis(TIMEOUT_MS)) {
         std.sys.Net.send(fd, hubprobe.encode(std.bytes.of_str(text).view_of())?.view_of())?
         let reply = hubprobe.recv_frame(fd)?
@@ -33,6 +41,7 @@ fn rude(path: str, how: str) needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } 
 
 /// Sends its argument to the hub and prints the reply.
 ///
+/// Sends nothing to a server of another user.
 /// `--test-silent` and `--test-oversize` instead misbehave for the checks. Exits 1 when the hub
 /// cannot be reached or closes without a reply.
 pub fn main() -> u8 {
@@ -61,6 +70,7 @@ pub fn main() -> u8 {
             hubprobe.FrameError.Closed => { std.sys.Stdio.eprintln("client: closed by hub"); 1u8 },
             hubprobe.FrameError.TooLong { len } => { std.sys.Stdio.eprintln("client: message too long"); 1u8 },
             std.Malformed { at } => { std.sys.Stdio.eprintln("client: reply is not text"); 1u8 },
+            ForeignServer {} => { std.sys.Stdio.eprintln("client: server is not run by this user"); 1u8 },
             std.tasks.Timeout => { std.sys.Stdio.eprintln("client: no reply in time"); 1u8 },
         }
     }

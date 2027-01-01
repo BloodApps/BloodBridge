@@ -5,8 +5,13 @@ namespace hubprobe.server
 pub enum StartError {
     /// `XDG_RUNTIME_DIR` is unset or not an absolute path.
     NoRuntimeDir,
-    /// The socket folder is not a real folder with mode 0700.
+    /// The socket folder cannot be opened as a real folder, belongs to another user or has a
+    /// mode other than 0700.
     UnsafeDir,
+    /// `XDG_RUNTIME_DIR` belongs to another user or others may write to it.
+    UnsafeRuntimeDir,
+    /// The system reports no effective user id.
+    NoUserId,
     /// Another hub holds the lock or answers on the socket.
     AlreadyRunning,
     /// Something that is not a socket sits at the socket path.
@@ -24,16 +29,35 @@ fn runtime_dir() -> str needs { std.sys.Env } fails { StartError } {
     dir
 }
 
-// `lstat` so that a link is not followed. It reports no owner: a folder of another user with
-// mode 0700 fails later with `Denied`, except for root.
-fn private_dir(dir: str, loose: bool) needs { std.sys.Fs } fails { StartError, std.sys.IoError } {
-    try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
-        std.sys.IoError { kind, path } => if !(kind is .Exists) { fail std.sys.IoError { kind, path } },
+// Permission bits of the folder at `path` if it belongs to `uid`; owner and mode come from one
+// descriptor. `None` for another owner, a link, anything that is no folder, or no access.
+fn own_folder(path: str, uid: u32) -> Option<u16> needs { std.os.Libc } {
+    try {
+        let d = std.os.DirFd.open_dir_nofollow(path)?
+        defer std.os.DirFd.close_quiet(move d)
+        let stx = std.os.zero_statx()
+        // 10 = STATX_MODE | STATX_UID; 511 = 0o777
+        std.os.DirFd.statx_self(d, 10u32, mut stx)?
+        if stx.uid == uid { Option.Some(stx.mode & 511u16) } else { Option.None }
+    } catch {
+        std.os.Errno { .. } => Option.None,
     }
-    let st = std.sys.Fs.lstat(dir)?
-    if !(st.kind is .Dir) { fail .UnsafeDir }
-    // 511 = 0o777, 448 = 0o700
-    if !loose && (st.mode & 511u16) != 448u16 { fail .UnsafeDir }
+}
+
+// The later steps resolve the paths again. That is safe once both checks pass: only a user who
+// may write to the runtime folder can replace the socket folder, and only its owner can put
+// files into it. That leaves `uid` and root. Folders above the runtime folder are trusted.
+fn private_dir(runtime: str, dir: str, uid: u32, loose: bool) needs { std.sys.Fs, std.os.Libc } fails { StartError, std.sys.IoError } {
+    // 511 has every bit set, so a folder that is not ours fails the test; 18 = 0o022, write
+    // access for group or others.
+    let parent = own_folder(runtime, uid) ?? 511u16
+    if (parent & 18u16) != 0u16 { fail .UnsafeRuntimeDir }
+    try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
+        std.sys.IoError { kind, .. } => if !(kind is .Exists) { fail std.sys.IoError { kind, path: dir.clone() } },
+    }
+    let .Some(mode) = own_folder(dir, uid) else { fail .UnsafeDir }
+    // 448 = 0o700
+    if !loose && mode != 448u16 { fail .UnsafeDir }
 }
 
 // Whether a process listens on the socket file.
@@ -162,10 +186,11 @@ fn serve(listener: std.os.Fd, signals: std.sys.SignalWatcher, uid: u32) needs { 
 }
 
 // Lock, stale check, listen, serve, remove. The lock file stays: removing it would race.
-fn run(loose: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { StartError, std.sys.IoError } {
+fn run(loose: bool) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { StartError, std.sys.IoError } {
     let rt = runtime_dir()?
     let dir = hubprobe.socket_dir(rt)
-    private_dir(dir, loose)?
+    let .Some(uid) = std.os.current_euid() else { fail .NoUserId }
+    private_dir(rt, dir, uid, loose)?
 
     let lock = std.sys.Fs.open("$dir/hub.lock", std.sys.OpenHow.ReadWriteCreateNoFollow)?
     defer std.sys.Fs.close_quiet(move lock)
@@ -186,7 +211,7 @@ fn run(loose: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, 
     let listener = std.sys.Unix.listen_with_mode(path, 16i32, if loose { 438u32 } else { 384u32 })?
     defer std.sys.Net.close_quiet(move listener)
     defer remove_socket(path)
-    serve(listener, signals, hubprobe.own_uid()?)?
+    serve(listener, signals, uid)?
     std.sys.Stdio.eprintln("hub: stopped")
 }
 
@@ -199,10 +224,10 @@ fn remove_socket(path: str) needs { std.sys.Fs, std.sys.Stdio } {
 /// Runs the hub until `SIGINT`, `SIGTERM` or `SIGHUP`, then removes the socket.
 ///
 /// Exits 1 when it cannot start. The argument `--test-loose-permissions` is for tests only:
-/// it accepts any folder mode and opens the socket to every user, so that the peer check can be
+/// it accepts any mode of the socket folder and opens the socket to every user, so that the peer check can be
 /// seen on its own.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let args = std.os.args()
         let loose = args.len() == 1 && args[0] == "--test-loose-permissions"
         if args.len() > 0 && !loose {
@@ -215,7 +240,9 @@ pub fn main() -> u8 {
             0u8
         } catch {
             StartError.NoRuntimeDir => { std.sys.Stdio.eprintln("hub: XDG_RUNTIME_DIR is not set"); 1u8 },
-            StartError.UnsafeDir => { std.sys.Stdio.eprintln("hub: socket folder is not a private folder (mode 0700)"); 1u8 },
+            StartError.UnsafeDir => { std.sys.Stdio.eprintln("hub: socket folder is not a private folder of this user (mode 0700)"); 1u8 },
+            StartError.UnsafeRuntimeDir => { std.sys.Stdio.eprintln("hub: XDG_RUNTIME_DIR is not safe: it must be yours and closed to writes by others"); 1u8 },
+            StartError.NoUserId => { std.sys.Stdio.eprintln("hub: cannot read the user id"); 1u8 },
             StartError.AlreadyRunning => { std.sys.Stdio.eprintln("hub: already running"); 1u8 },
             StartError.NotASocket => { std.sys.Stdio.eprintln("hub: a file that is no socket is in the way"); 1u8 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("hub: system error at '$path'"); 1u8 },

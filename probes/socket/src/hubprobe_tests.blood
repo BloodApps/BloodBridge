@@ -28,7 +28,8 @@ test "a message crosses a socket pair and an early close is reported" {
             std.sys.IoError { .. } => false,
         }
         assert closed
-        assert own_uid()? == std.os.UnixPeer.uid(std.sys.Unix.peer(b)?)
+        // The id the hub and the client compare with.
+        assert (std.os.current_euid() ?? std.u32.MAX) == std.os.UnixPeer.uid(std.sys.Unix.peer(b)?)
     }
 }
 

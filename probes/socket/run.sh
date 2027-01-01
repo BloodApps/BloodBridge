@@ -104,6 +104,13 @@ check "says it removed it" has "$work/hub3.log" "removed stale socket"
 check "answers afterwards" ask fresh
 stop_hub
 
+# The lock alone must refuse: nobody listens and no socket exists.
+exec 9>>"$dir/hub.lock"
+flock -n 9 || fail "could not take the lock"
+check "no socket before the lock check" test ! -e "$sock"
+check "refuses to start while the lock is held" refuses "already running"
+exec 9>&-
+
 echo keep >"$sock"
 check "refuses a file that is no socket" refuses "no socket is in the way"
 check "and leaves it there" test "$(cat "$sock")" = keep
@@ -115,14 +122,25 @@ rm -rf "$dir"
 ln -s "$work/bin" "$dir"
 check "refuses a symbolic link as folder" refuses "not a private folder"
 rm -f "$dir"
+chmod 777 "$XDG_RUNTIME_DIR"
+check "refuses a runtime folder others can write to" refuses "XDG_RUNTIME_DIR is not safe"
+chmod 700 "$XDG_RUNTIME_DIR"
 
 if [ "$(id -u)" -ne 0 ] || ! command -v setpriv >/dev/null; then
+    echo "SKIP folder of another user is refused: needs root and setpriv"
+    echo "SKIP client refuses a server of another user: needs root and setpriv"
     echo "SKIP other user cannot connect: needs root and setpriv"
     echo "SKIP peer uid check refuses another user: needs root and setpriv"
 else
     # Two user ids without accounts: nothing to create or delete.
     owner=(setpriv --reuid=64001 --regid=64001 --clear-groups)
     other=(setpriv --reuid=64002 --regid=64002 --clear-groups)
+    # Mode 0700 and root can open it, so only the owner check can refuse.
+    mkdir -m 700 "$dir"
+    chown 64002:64002 "$dir"
+    check "refuses a folder owned by another user" refuses "not a private folder"
+    rm -rf "$dir"
+
     export XDG_RUNTIME_DIR=$work/owner-run
     dir=$XDG_RUNTIME_DIR/bloodbridge-probe
     mkdir "$XDG_RUNTIME_DIR"
@@ -147,7 +165,10 @@ else
     check "hub starts with loose permissions (test only)" await has "$work/loose.log" "hub: listening"
     check "socket is open to all in this test" test "$(stat -c %a "$dir/hub.sock")" = 666
     "${other[@]}" timeout 10 "$client" theirs >"$work/other2.log" 2>&1
-    check "other user gets no reply" test $? -eq 1 -a -z "$(grep '^ok:' "$work/other2.log")"
+    check "client refuses a server of another user" test $? -eq 1 -a -n "$(grep 'not run by this user' "$work/other2.log")"
+    # This test client skips the server check, so the hub's own check is what stops it.
+    "${other[@]}" timeout 10 "$client" --test-silent >"$work/other3.log" 2>&1
+    check "other user is cut off" has "$work/other3.log" "hub closed the connection"
     check "peer uid check refused uid 64002" await has "$work/loose.log" "refused peer uid=64002"
     check "first user is still answered" test "$("${owner[@]}" timeout 10 "$client" still 2>&1)" = "ok: still"
     stop_hub
