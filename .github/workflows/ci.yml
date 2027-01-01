@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blood:
+    # Linux only: BloodBridge starts as a Linux desktop app.
+    uses: BloodApps/.github/.github/workflows/blood-check.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
