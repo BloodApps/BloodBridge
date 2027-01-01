@@ -1,0 +1,288 @@
+namespace plugins
+
+/// The most steps of the interpreter for each of: compiling a script, running its top
+/// level, and running one of its functions.
+pub const MAX_STEPS: u64 = 1_000_000
+
+/// The most memory, in bytes, of one call of a plugin.
+pub const MAX_MEMORY: u64 = 16_777_216
+
+/// The most calls of app functions in one call of a plugin.
+pub const MAX_CALLS: u64 = 100
+
+/// The most bytes of text that one call of a plugin may pass to app functions.
+pub const MAX_TEXT_BYTES: u64 = 1_048_576
+
+/// The most plugins in one runner.
+pub const MAX_PLUGINS: u64 = 20
+
+priv fn limits() -> lua.Limits {
+    lua.Limits { max_steps: MAX_STEPS, max_depth: 100, max_tables: 65_536, max_mem_bytes: MAX_MEMORY }
+}
+
+/// The plugins of one app, ready to run.
+pub struct Runner {
+    priv app: str
+    priv offered: Vec<str>
+    priv active: Vec<Active>
+}
+
+/// A plugin that was added to a runner.
+priv struct Active {
+    id: str
+    name: str
+    granted: Vec<str>
+    menu: Vec<MenuEntry>
+    chunk: lua.Chunk
+}
+
+/// Why [[plugins.Runner.add]] refused a plugin.
+@derive(Eq, Show)
+pub enum AddError {
+    /// The manifest has no part for this app.
+    WrongApp
+    /// The approval is for another app or another plugin.
+    NotApproved
+    /// The files differ from the approved ones. `new_rights` holds what the plugin now wants
+    /// beyond the approval, and may be empty.
+    Changed { new_rights: Vec<str> }
+    /// The plugin wants a right that this app does not know.
+    NotOffered { right: str }
+    /// A plugin with this `id` is in the runner.
+    AlreadyAdded
+    /// The runner holds [[plugins.MAX_PLUGINS]] plugins.
+    TooMany
+    /// The script does not compile within the limits. `detail` is English, for plugin authors.
+    BadScript { detail: str }
+}
+
+/// A menu entry to show to the user.
+pub struct MenuItem {
+    /// The `id` of the plugin.
+    pub plugin: str
+    /// The name of the plugin, to show with the entry.
+    pub plugin_name: str
+    /// The `id` of the entry, for [[plugins.Runner.run_menu]].
+    pub id: str
+    /// The text of the entry.
+    pub title: str
+}
+
+/// A text of a plugin to show to the user: one line of at most 200 bytes.
+@derive(Eq, Show)
+pub struct Message {
+    /// The `id` of the plugin.
+    pub plugin: str
+    /// The name of the plugin, to show with the text.
+    pub plugin_name: str
+    /// What the plugin says.
+    pub text: str
+}
+
+/// What went wrong in a call of a plugin.
+@derive(Copy, Eq, Show)
+pub enum ProblemKind {
+    /// The plugin used too many steps, too much memory, too deep calls, too many tables,
+    /// too many calls of app functions or passed them too much text.
+    Limit
+    /// The script failed, or the function is missing.
+    Failed
+    /// The function returned something the package does not accept.
+    BadReply
+    /// The app named an action whose hook is not among the rights it offers, so no plugin
+    /// was asked. A mistake of the app, not of a plugin.
+    UnknownAction
+    /// The app passed `data` nested deeper than [[plugins.MAX_NESTING]], so no plugin was
+    /// asked. A mistake of the app, not of a plugin.
+    TooDeep
+}
+
+/// A call of a plugin that did not work. It never stops the action.
+@derive(Eq, Show)
+pub struct Problem {
+    /// The `id` of the plugin.
+    pub plugin: str
+    /// The name of the plugin.
+    pub plugin_name: str
+    /// The Lua function that was to run, such as `before_save`.
+    pub function: str
+    /// What went wrong.
+    pub kind: ProblemKind
+    /// The message of the interpreter: English, for plugin authors, empty for a bad reply.
+    pub detail: str
+}
+
+/// The answer to an action that is about to happen.
+@derive(Eq, Show)
+pub struct Verdict {
+    /// The reason of the plugin that wants to stop the action, or `.None`.
+    pub cancel: Option<Message>
+    /// The calls that did not work.
+    pub problems: Vec<Problem>
+}
+
+/// What a menu entry or an after hook brought.
+@derive(Eq, Show)
+pub struct Outcome {
+    /// What the plugins want to tell the user.
+    pub messages: Vec<Message>
+    /// The calls that did not work.
+    pub problems: Vec<Problem>
+}
+
+/// A runner without plugins for the app named `app`. `offered` holds every right this app
+/// knows, hooks included.
+pub fn Runner.new(app: str, offered: [str]) -> Runner {
+    Runner { app: app.clone(), offered: offered.to_vec(), active: [] }
+}
+
+/// Adds the plugin `p` with the rights it wants that `approval` holds. The approval must be
+/// for this app, this plugin and exactly these files.
+pub fn Runner.add(mut r: Runner, p: Plugin, approval: Approval) fails { AddError } {
+    let id = p.manifest.id.clone()
+    let .Some(part) = p.part(r.app) else { fail AddError.WrongApp }
+    if approval.app != r.app || approval.plugin != id { fail AddError.NotApproved }
+    if approval.digest != p.digest { fail AddError.Changed { new_rights: p.new_rights(approval) } }
+    for right in part.rights {
+        if !r.offered.contains(right) { fail AddError.NotOffered { right: right.clone() } }
+    }
+    for a in r.active {
+        if a.id == id { fail AddError.AlreadyAdded }
+    }
+    if r.active.len() >= MAX_PLUGINS { fail AddError.TooMany }
+    let chunk = try { lua.compile(p.script, limits())? } catch {
+        lua.Error { message, .. } => { fail bad_script(message) }
+    }
+    let granted = part.rights.filter { x => approval.rights.contains(x) }
+    r.active.push(Active { id: move id, name: p.manifest.name.clone(), granted: move granted, menu: part.menu.clone(), chunk: move chunk })
+}
+
+priv fn bad_script(message: str) -> AddError {
+    AddError.BadScript { detail: shown(message) }
+}
+
+/// The menu entries of all plugins, in the order the plugins were added.
+pub fn Runner.menu(r: Runner) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    for a in r.active {
+        for e in a.menu {
+            out.push(MenuItem { plugin: a.id.clone(), plugin_name: a.name.clone(), id: e.id.clone(), title: e.title.clone() })
+        }
+    }
+    out
+}
+
+/// Runs the menu entry `id` of the plugin `plugin`. The outcome is empty if there is no such
+/// entry. `r` is `mut` so that an app function cannot reach the runner that called it.
+pub fn Runner.run_menu(mut r: Runner, plugin: str, id: str) -> Outcome needs { App } {
+    let out = Outcome { messages: [], problems: [] }
+    for a in r.active {
+        if a.id != plugin || !a.menu.any({ e => e.id == id }) { continue }
+        run_for_message(a, "menu_$id", [], mut out)
+    }
+    out
+}
+
+/// Asks the plugins that may see `action` whether it may happen, in the order they were
+/// added, and stops at the first that says no. An `action` whose hook is not offered, or
+/// `data` that is nested too deeply, asks no plugin and is listed in the problems.
+pub fn Runner.before(mut r: Runner, action: str, data: Value) -> Verdict needs { App } {
+    let hook = "before_$action"
+    let problems: Vec<Problem> = []
+    if !r.offered.contains(hook) {
+        problems.push(app_problem(hook, .UnknownAction))
+        return Verdict { cancel: .None, problems }
+    }
+    let .Some(arg) = to_lua(data, 0) else {
+        problems.push(app_problem(hook, .TooDeep))
+        return Verdict { cancel: .None, problems }
+    }
+    for a in r.active {
+        if !a.granted.contains(hook) { continue }
+        try {
+            if a.invoke(hook, [arg.clone()], "cancel")? is .Some(reason) {
+                return Verdict { cancel: .Some(a.message(reason)), problems }
+            }
+        } catch { Trouble { kind, detail } => { problems.push(a.problem(hook, kind, detail)) } }
+    }
+    Verdict { cancel: .None, problems }
+}
+
+/// Tells the plugins that may see `action` that it happened. An `action` whose hook is not
+/// offered, or `data` that is nested too deeply, tells no plugin and is listed in the
+/// problems.
+pub fn Runner.after(mut r: Runner, action: str, data: Value) -> Outcome needs { App } {
+    let hook = "after_$action"
+    let out = Outcome { messages: [], problems: [] }
+    if !r.offered.contains(hook) {
+        out.problems.push(app_problem(hook, .UnknownAction))
+        return out
+    }
+    let .Some(arg) = to_lua(data, 0) else {
+        out.problems.push(app_problem(hook, .TooDeep))
+        return out
+    }
+    for a in r.active {
+        if a.granted.contains(hook) { run_for_message(a, hook, [arg.clone()], mut out) }
+    }
+    out
+}
+
+/// A mistake of the app, so no plugin is named.
+priv fn app_problem(function: str, kind: ProblemKind) -> Problem {
+    Problem { plugin: "", plugin_name: "", function: function.clone(), kind, detail: "" }
+}
+
+priv fn run_for_message(a: Active, function: str, args: [lua.Value], mut out: Outcome) needs { App } {
+    try {
+        if a.invoke(function, args, "message")? is .Some(text) { out.messages.push(a.message(text)) }
+    } catch { Trouble { kind, detail } => { out.problems.push(a.problem(function, kind, detail)) } }
+}
+
+priv fn Active.message(a: Active, text: str) -> Message {
+    Message { plugin: a.id.clone(), plugin_name: a.name.clone(), text: text.clone() }
+}
+
+priv fn Active.problem(a: Active, function: str, kind: ProblemKind, detail: str) -> Problem {
+    Problem { plugin: a.id.clone(), plugin_name: a.name.clone(), function: function.clone(), kind, detail: detail.clone() }
+}
+
+/// Why one call of a plugin did not work.
+priv struct Trouble {
+    kind: ProblemKind
+    detail: str
+}
+
+/// Runs `function` in a new VM and returns the text under `key` of its reply.
+priv fn Active.invoke(a: Active, function: str, args: [lua.Value], key: str) -> Option<str> needs { App } fails { Trouble } {
+    let reply = try {
+        let vm = lua.Vm.with_limits(limits())?
+        for right in a.granted {
+            if !is_hook(right) { vm.register_fn(right)? }
+        }
+        // Without a host, so the top level cannot call the app.
+        let _ = vm.run(a.chunk)?
+        provide { Gate(a.granted) } { vm.call_with_host(function, args)? }
+    } catch {
+        lua.Error { kind, message } => {
+            fail Trouble { kind: if kind is .Limit { ProblemKind.Limit } else { ProblemKind.Failed }, detail: shown(message) }
+        }
+    }
+    read_reply(reply, key)?
+}
+
+priv fn is_hook(right: str) -> bool {
+    right.starts_with("before_") || right.starts_with("after_")
+}
+
+/// `nil`, or a table with exactly one entry, `key`, that holds a text which shows something.
+priv fn read_reply(reply: lua.Value, key: str) -> Option<str> fails { Trouble } {
+    if reply is .Nil { return .None }
+    if reply is .Table(entries) {
+        if entries.len() == 1 && lua.Value.get_view(reply, key) is .Some(v) && v.to_str() is .Some(text) {
+            let line = shown(text)
+            if has_visible(line) { return .Some(line) }
+        }
+    }
+    fail Trouble { kind: .BadReply, detail: "" }
+}
