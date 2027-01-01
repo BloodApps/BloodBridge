@@ -1,0 +1,44 @@
+namespace hubprobe
+
+test "a message carries its length" {
+    let m = encode(std.bytes.of_str("hi").view_of())?
+    assert m.len() == 6
+    assert payload_len(m.view_of())? == 2
+}
+
+test "a payload above the limit is refused on both sides" {
+    let big = std.Vec.filled<u8>(MAX_PAYLOAD + 1, 0u8)
+    assert (try encode(big.view_of())).is_err()
+    let head: Vec<u8> = [0u8, 0u8, 16u8, 1u8]
+    assert (try payload_len(head.view_of())).is_err()
+}
+
+test "a message crosses a socket pair and an early close is reported" {
+    provide { std.sys.Net.Live, std.sys.Unix.Live } {
+        let (a, b) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move b)
+        send_and_close(move a, "ping")?
+        assert recv_frame(b)?.to_str()? == "ping"
+        let closed = try {
+            recv_frame(b)?
+            false
+        } catch {
+            FrameError.Closed => true,
+            FrameError.TooLong { .. } => false,
+            std.sys.IoError { .. } => false,
+        }
+        assert closed
+        // The id the hub and the client compare with.
+        assert (std.os.current_euid() ?? std.u32.MAX) == std.os.UnixPeer.uid(std.sys.Unix.peer(b)?)
+    }
+}
+
+test "the socket lies in its own folder" {
+    assert socket_path("/run/x") == "/run/x/bloodbridge-probe/hub.sock"
+    assert socket_path("/run/x").starts_with(socket_dir("/run/x"))
+}
+
+fn send_and_close(move fd: std.os.Fd, text: str) needs { std.sys.Net } fails { FrameError, std.sys.IoError } {
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, encode(std.bytes.of_str(text).view_of())?.view_of())?
+}

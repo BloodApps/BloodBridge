@@ -1,0 +1,8 @@
+Package {
+    name: "hubprobe"
+    entry: "hubprobe.server.main"
+    toolchain: "0.0.26"
+    // C calls into libc, for the owner and mode of the socket folder. `caps` does not limit them.
+    ffi: Ffi {}
+    caps: [.Fs, .Net, .Env, .Stdio, .Process, .Scheduler]
+}

@@ -1,0 +1,165 @@
+namespace keyring_probe
+
+// The checks behind run.sh. The mode comes from stdin, so the package needs no
+// right to read arguments or the environment. Only check names are printed.
+// Every dummy secret contains MARK, which run.sh searches for in the traces.
+
+const MARK: str = "BBPROBE-DUMMY-SECRET"
+
+const WAIT: u64 = 10000000000
+
+/// Runs the checks of one mode, read from stdin: `roundtrip`, `seed`, `locked`,
+/// `noservice` or `stopped`. Returns 1 if a check fails.
+/// It writes to the keyring of the current session bus: use `run.sh`.
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let mode = std.sys.Stdio.read_all_bytes(64u64)?.to_str()?
+    try {
+        match mode.trim() {
+            "roundtrip" => roundtrip()?,
+            "seed" => store("kept", secret_of("kept value"), WAIT)?,
+            "locked" => locked()?,
+            "noservice" => unreachable_service(KeyringError.Unavailable, WAIT)?,
+            "stopped" => unreachable_service(KeyringError.TimedOut, 2000000000u64)?,
+            _ => {
+                std.sys.Stdio.eprintln("unknown mode")
+                return 1u8
+            },
+        }
+        0u8
+    } catch {
+        CheckFailed { what } => {
+            std.sys.Stdio.eprintln("FAIL $what")
+            1u8
+        },
+        e => {
+            std.sys.Stdio.eprintln("FAIL unexpected keyring error")
+            1u8
+        },
+    }
+}
+
+struct CheckFailed { what: str }
+
+fn check(ok: bool, what: str) needs { std.sys.Stdio } fails { CheckFailed } {
+    if !ok { fail CheckFailed { what: what.clone() } }
+    std.sys.Stdio.eprintln("ok   $what")
+}
+
+fn secret_of(tail: str) -> std.Redacted<Vec<u8>> {
+    std.Redacted.new(std.bytes.of_str("$MARK $tail"))
+}
+
+// A secret of exactly `len` bytes.
+fn filled(len: u64) -> Vec<u8> {
+    let out = std.bytes.of_str(MARK)
+    while out.len() < len {
+        out.push(out[out.len() % MARK.len()])
+    }
+    out
+}
+
+fn same(found: Option<std.Redacted<Vec<u8>>>, want: [u8]) -> bool {
+    let .Some(secret) = found else { return false }
+    let got = secret.expose()
+    if got.len() != want.len() { return false }
+    for i in 0u64..want.len() {
+        if got[i] != want[i] { return false }
+    }
+    true
+}
+
+fn round_trip(value: Vec<u8>, what: str) needs { std.sys.Process, std.sys.Stdio } fails { KeyringError, CheckFailed } {
+    store("item", std.Redacted.new(value.clone()), WAIT)?
+    check(same(lookup("item", WAIT)?, value), what)?
+}
+
+fn refused(move value: Vec<u8>) -> Option<KeyringError> needs { std.sys.Process } {
+    try {
+        store("refused", std.Redacted.new(move value), WAIT)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+fn roundtrip() needs { std.sys.Process, std.sys.Stdio } fails { KeyringError, CheckFailed } {
+    check(lookup("item", WAIT)? is .None, "missing item is reported as missing")?
+    check(!delete("item", WAIT)?, "deleting a missing item returns false")?
+
+    round_trip(std.bytes.of_str("$MARK\nsecond line ü € 🔑\n\n"), "round trip with newlines and non-ASCII")?
+    round_trip(std.bytes.of_str("$MARK replaced"), "store replaces an item of the same name")?
+    round_trip(Vec.new<u8>(), "empty secret is found, not missing")?
+    round_trip(filled(MAX_SECRET - 1u64), "round trip of 8191 bytes")?
+    round_trip(filled(MAX_SECRET), "round trip of 8192 bytes")?
+
+    check(refused(move filled(MAX_SECRET + 1u64)) is .Some(.TooLong), "8193 bytes are refused")?
+    let binary = std.bytes.of_str(MARK)
+    binary.push(0u8)
+    binary.push(255u8)
+    check(refused(move binary.clone()) is .Some(.NotText), "binary secret is refused")?
+    check(lookup("refused", WAIT)? is .None, "a refused secret is not stored")?
+
+    let encoded = std.enc.base64_str(binary.view_of(), std.enc.Base64.Standard)
+    store("item", std.Redacted.new(std.bytes.of_str(encoded)), WAIT)?
+    let .Some(stored) = lookup("item", WAIT)? else { fail CheckFailed { what: "base64 item is missing" } }
+    let decoded = try { std.enc.base64_decode_vec(stored.expose().view_of(), std.enc.Base64.Standard)? }
+    let intact = match decoded {
+        .Ok(bytes) => same(.Some(std.Redacted.new(bytes.clone())), binary),
+        .Err(_) => false,
+    }
+    check(intact, "binary secret round trips as base64")?
+
+    check(delete("item", WAIT)?, "delete removes the item")?
+    check(lookup("item", WAIT)? is .None, "deleted item is missing")?
+
+    let option = try { lookup("-x", WAIT)? }
+    check(option is .Err(.BadName), "a name starting with - is refused")?
+    extra_attributes()?
+}
+
+// Two items that carry one attribute more than the probe asks for.
+fn extra_attributes() needs { std.sys.Process, std.sys.Stdio } fails { KeyringError, CheckFailed } {
+    store_extra("first")?
+    store_extra("second")?
+    check(lookup("shared", WAIT)? is .Some(_), "lookup also matches an item with an extra attribute")?
+    check(delete("shared", WAIT)?, "delete matches such items too")?
+    check(lookup("shared", WAIT)? is .None, "one delete removed every matching item")?
+}
+
+fn store_extra(copy: str) needs { std.sys.Process, std.sys.Stdio } fails { CheckFailed } {
+    let cmd = tool("store", "shared", WAIT)
+    std.sys.arg(mut cmd, "copy")
+    std.sys.arg(mut cmd, copy)
+    try {
+        let child = std.sys.spawn_stdin(cmd)?
+        let written = try { std.sys.PipeChild.write_all(mut child, std.bytes.of_str(MARK).view_of())? }
+        let out = std.sys.PipeChild.close(move child)?
+        check(succeeded(out.status) && written is .Ok(_), "item with an extra attribute is stored")?
+    } catch {
+        std.sys.IoError { kind, path } => fail CheckFailed { what: "extra item was not stored" },
+        _ => ?,
+    }
+}
+
+fn locked() needs { std.sys.Process, std.sys.Stdio } fails { CheckFailed } {
+    let read = try { lookup("kept", WAIT)? }
+    check(read is .Err(.Locked), "locked item is reported as locked, not missing")?
+    let removed = try { delete("kept", WAIT)? }
+    check(removed is .Err(.Locked), "deleting a locked item fails as locked")?
+    check(refused(move std.bytes.of_str(MARK)) is .Some(.Unavailable), "storing into a locked collection fails")?
+    let absent = try { lookup("never-stored", WAIT)? }
+    check(absent is .Ok(.None), "missing item in a locked collection is missing")?
+}
+
+// Every call must fail with `want`, never report a missing item.
+fn unreachable_service(want: KeyringError, wait: u64) needs { std.sys.Process, std.sys.Stdio } fails { CheckFailed } {
+    let read = try { lookup("item", wait)? }
+    let read_ok = match read { .Err(e) => e == want, .Ok(_) => false }
+    check(read_ok, "lookup fails as expected")?
+    let removed = try { delete("item", wait)? }
+    let removed_ok = match removed { .Err(e) => e == want, .Ok(_) => false }
+    check(removed_ok, "delete fails as expected")?
+    let saved = try { store("item", secret_of("unsent"), wait)? }
+    let saved_ok = match saved { .Err(e) => e == want, .Ok(_) => false }
+    check(saved_ok, "store fails as expected")?
+}

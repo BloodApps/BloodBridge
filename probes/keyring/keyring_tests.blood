@@ -1,0 +1,36 @@
+namespace keyring_probe
+
+fn refusal(secret: Vec<u8>) -> Option<KeyringError> {
+    try {
+        accept(secret)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "refuses names that look like options" {
+    // Only refused names reach the calls: `Process.Test` does not stand in for `run_bytes`.
+    provide { std.sys.Process.Test } {
+        let found = try { lookup("-x", 0u64)? }
+        assert found is .Err(.BadName)
+        let removed = try { delete("--all", 0u64)? }
+        assert removed is .Err(.BadName)
+        let saved = try { store("-", std.Redacted.new(Vec.new<u8>()), 0u64)? }
+        assert saved is .Err(.BadName)
+        let inside = try { accept_name("a-b")? }
+        assert inside is .Ok(_)
+    }
+}
+
+test "accepts text up to the limit" {
+    assert refusal(Vec.new<u8>()) is .None
+    assert refusal(std.bytes.of_str("line\nü €\n")) is .None
+    assert refusal(Vec.filled<u8>(MAX_SECRET, 97u8)) is .None
+}
+
+test "refuses long and binary secrets" {
+    assert refusal(Vec.filled<u8>(MAX_SECRET + 1u64, 97u8)) is .Some(.TooLong)
+    assert refusal(Vec.filled<u8>(1u64, 255u8)) is .Some(.NotText)
+    assert refusal(Vec.filled<u8>(1u64, 0u8)) is .Some(.NotText)
+}
