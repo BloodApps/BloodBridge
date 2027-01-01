@@ -1,0 +1,39 @@
+namespace plugins
+
+test "clean drops escapes and direction marks" {
+    assert clean("a\u{1b}[31mb\u{202e}c", false, 99) == "a[31mbc"
+    assert clean("a\u{0}\r\u{7f}\u{9f}\u{61c}\u{200e}\u{200f}\u{2028}\u{202a}\u{2066}\u{2069}\u{feff}b", false, 99) == "ab"
+    // Zero-width joiners stay, because scripts and emoji need them.
+    assert clean("a\u{200c}\u{200d}b", true, 99) == "a\u{200c}\u{200d}b"
+}
+
+test "clean makes one line and cuts between characters" {
+    assert clean("ä\nö", true, 99) == "ä ö"
+    assert clean("ä\tö", true, 99) == "ä ö"
+    assert clean("ä\nö", false, 99) == "ä\nö"
+    assert clean("äö", true, 3) == "ä"
+    assert clean("äö", true, 4) == "äö"
+}
+
+test "names and versions are strict" {
+    for name in ["a", "song_read", "a234567890123456789012345678901234567890"] {
+        assert is_name(name)
+    }
+    for name in ["", "A", "_a", "1a", "a-b", "a.b", "../a", "ä", "a2345678901234567890123456789012345678901"] {
+        assert !is_name(name)
+    }
+    for version in ["1.0.0", "123456789.0.0"] {
+        assert is_version(version)
+    }
+    for version in ["1.0", "1.0.0.0", "1..0", "+1.0.0", "1.0.x", "1234567890.0.0"] {
+        assert !is_version(version)
+    }
+}
+
+test "a plain line is short, not blank and already clean" {
+    assert is_plain_line("Wörter zählen", 80)
+    for text in ["", "   ", "a\nb", "a\tb", "a\u{202e}b"] {
+        assert !is_plain_line(text, 80)
+    }
+    assert !is_plain_line("abc", 2)
+}

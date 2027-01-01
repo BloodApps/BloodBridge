@@ -1,0 +1,232 @@
+namespace plugins
+
+/// A valid manifest with one of everything, which the cases below break.
+priv fn base() -> str {
+    "{\"format\":1,\"id\":\"word_count\",\"name\":\"Word count\",\"version\":\"1.0.0\",\"apps\":[{\"app\":\"song\",\"rights\":[\"song_read\"],\"menu\":[{\"id\":\"count\",\"title\":\"Count\"}]}]}"
+}
+
+priv fn base_with(old: str, new: str) -> str {
+    base().replace(old, new)
+}
+
+/// The error of reading `manifest` with a script, `.None` if it is accepted.
+priv fn refused(manifest: [u8]) -> Option<LoadError> {
+    let script = std.bytes.Bytes.new()
+    match try Plugin.from_bytes(manifest, move script) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+priv fn refused_text(manifest: str) -> Option<LoadError> {
+    refused(std.bytes.of_str(manifest).view_of())
+}
+
+priv fn digest_of_files(manifest: str, script: str) -> str fails { LoadError } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(script)
+    Plugin.from_bytes(std.bytes.of_str(manifest).view_of(), move bytes)?.digest()
+}
+
+/// `count` quoted names, or menu entries, separated by commas.
+priv fn many_rights(count: u64) -> str {
+    let all: Vec<str> = []
+    for i in 0..count { all.push("\"r$i\"") }
+    std.text.join(all, ",")
+}
+
+priv fn many_entries(count: u64) -> str {
+    let all: Vec<str> = []
+    for i in 0..count { all.push("{\"id\":\"m$i\",\"title\":\"T\"}") }
+    std.text.join(all, ",")
+}
+
+priv struct Case { text: str, error: LoadError }
+
+priv fn broken(text: str, field: str) -> Case {
+    Case { text: text.clone(), error: .BadManifest { field: field.clone() } }
+}
+
+test "a valid manifest is read" {
+    let text = """
+        {
+          "format": 1,
+          "id": "word_count",
+          "name": "Wörter zählen",
+          "version": "1.0.0",
+          "apps": [
+            {
+              "app": "song",
+              "rights": ["song_read", "before_save"],
+              "menu": [{ "id": "count", "title": "Count words" }]
+            },
+            { "app": "notes", "rights": [] }
+          ]
+        }
+        """
+    let p = Plugin.from_bytes(std.bytes.of_str(text).view_of(), std.bytes.Bytes.new())?
+    let m = p.manifest()
+    assert m.format == 1
+    assert m.id == "word_count"
+    assert m.name == "Wörter zählen"
+    assert m.version == "1.0.0"
+    assert m.apps.len() == 2
+    assert m.apps[0].app == "song"
+    assert m.apps[0].rights == ["song_read", "before_save"]
+    assert m.apps[0].menu == [MenuEntry { id: "count", title: "Count words" }]
+    assert m.apps[1].app == "notes"
+    assert m.apps[1].rights.is_empty()
+    assert m.apps[1].menu.is_empty()
+    assert p.part("song").is_some()
+    assert p.part("notes").is_some()
+    assert p.part("other").is_none()
+}
+
+test "a manifest at its limits is read" {
+    assert refused_text(base()) == .None
+    assert refused_text(base_with("\"song_read\"", many_rights(20))) == .None
+    assert refused_text(base_with("{\"id\":\"count\",\"title\":\"Count\"}", many_entries(20))) == .None
+    assert refused_text(base_with("Word count", "a".repeat(80))) == .None
+    assert refused_text(base_with("\"Count\"", "\"${"a".repeat(80)}\"")) == .None
+}
+
+test "broken manifests name the field" {
+    let part = "{\"app\":\"song\",\"rights\":[]}"
+    let cases = [
+        broken("", ""),
+        broken("[]", ""),
+        broken("\u{feff}x", ""),
+        broken("\u{feff}${base()}", ""),
+        broken("{\"format\":1,\"x\":${"[".repeat(8000)}", ""),
+        Case { text: "{\"format\":2,\"new\":true}", error: .UnknownFormat { format: 2 } },
+        Case { text: base_with("\"format\":1", "\"format\":0"), error: .UnknownFormat { format: 0 } },
+        broken(base_with("\"format\":1,", ""), "format"),
+        broken(base_with("\"format\":1", "\"format\":\"1\""), "format"),
+        broken(base_with("\"format\":1", "\"format\":1,\"format\":1"), "format"),
+        broken(base_with(",\"rights\":[\"song_read\"]", ""), "rights"),
+        broken(base_with("\"id\":\"word_count\"", "\"id\":\"word_count\",\"id\":\"word_count\""), "id"),
+        broken(base_with("\"app\":\"song\"", "\"app\":\"song\",\"app\":\"song\""), "app"),
+        broken(base_with("\"title\":\"Count\"", "\"title\":\"Count\",\"title\":\"Count\""), "title"),
+        broken(base_with("\"format\":1", "\"format\":1,\"extra\":1"), "extra"),
+        broken(base_with("\"app\":\"song\"", "\"app\":\"song\",\"extra\":1"), "extra"),
+        broken(base_with("\"title\":\"Count\"", "\"title\":\"Count\",\"extra\":1"), "extra"),
+        broken(base_with("\"format\":1", "\"format\":1,\"a\\u202eb\\nc\":1"), "ab c"),
+        broken(base_with("word_count", "Word"), "id"),
+        broken(base_with("1.0.0", "1.0"), "version"),
+        broken(base_with("Word count", "a\\u202eb"), "name"),
+        broken(base_with("Word count", "a\\nb"), "name"),
+        broken(base_with("Word count", "  "), "name"),
+        broken(base_with("Word count", "a".repeat(81)), "name"),
+        broken("{\"format\":1,\"id\":\"a\",\"name\":\"A\",\"version\":\"1.0.0\",\"apps\":[]}", "apps"),
+        broken(base_with("\"app\":\"song\"", "\"app\":\"a.b\""), "app"),
+        broken(base_with("\"apps\":[", "\"apps\":[$part,"), "app"),
+        broken(base_with("\"song_read\"", "\"song.read\""), "rights"),
+        broken(base_with("\"song_read\"", "\"song_read\",\"song_read\""), "rights"),
+        broken(base_with("\"song_read\"", many_rights(21)), "rights"),
+        broken(base_with("\"id\":\"count\"", "\"id\":\"1\""), "menu"),
+        broken(base_with("\"menu\":[", "\"menu\":[{\"id\":\"count\",\"title\":\"T\"},"), "menu"),
+        broken(base_with("{\"id\":\"count\",\"title\":\"Count\"}", many_entries(21)), "menu"),
+        broken(base_with("\"Count\"", "\"\""), "title"),
+        broken(base_with("\"Count\"", "\"a\\tb\""), "title"),
+        broken(base_with("\"Count\"", "\"${"a".repeat(81)}\""), "title"),
+    ]
+    for c in cases {
+        assert refused_text(c.text) == .Some(c.error.clone())
+    }
+    let invalid = std.bytes.of_str(base())
+    invalid.push(0xFF)
+    assert refused(invalid.view_of()) == .Some(.BadManifest { field: "" })
+}
+
+test "the digest changes with either file" {
+    let first = digest_of_files(base(), "x")?
+    assert first.len() == 64
+    assert digest_of_files(base(), "x")? == first
+    assert digest_of_files("${base()} ", "x")? != first
+    assert digest_of_files(base(), "x ")? != first
+    // The same bytes in a row, split at another place.
+    assert digest_of_files("${base()} ", "x")? != digest_of_files(base(), " x")?
+}
+
+priv fn load_error(path: str) -> Option<LoadError> needs { std.sys.Fs } {
+    match try load(path) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+/// Writes a valid plugin to `dir/name` and returns that folder.
+priv fn plugin_folder(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "$dir/$name"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text("$folder/manifest.json", base())?
+    std.sys.write_text("$folder/main.lua", "")?
+    folder
+}
+
+priv fn check_folder(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bad_manifest: Option<LoadError> = .Some(.BadFile { file: "manifest.json" })
+    let bad_script: Option<LoadError> = .Some(.BadFile { file: "main.lua" })
+    let good = plugin_folder(dir, "good")?
+    assert load_error(good) == .None
+    assert load_error("$good/") == .None
+
+    assert load_error("$dir/missing") == .Some(.NotAFolder)
+    std.sys.write_text("$dir/file", "")?
+    assert load_error("$dir/file") == .Some(.NotAFolder)
+    std.sys.Fs.symlink(good, "$dir/link")?
+    assert load_error("$dir/link") == .Some(.NotAFolder)
+    assert load_error("$dir/link/") == .Some(.NotAFolder)
+    assert load_error("$dir/link/.") == .Some(.NotAFolder)
+
+    let empty = "$dir/empty"
+    std.sys.Fs.make_dir_all(empty)?
+    assert load_error(empty) == bad_manifest
+    std.sys.write_text("$empty/manifest.json", base())?
+    assert load_error(empty) == bad_script
+
+    // A link to a good file is refused too, not only a link to a device.
+    std.sys.Fs.symlink("$good/manifest.json", "$dir/empty/main.lua")?
+    assert load_error(empty) == bad_script
+
+    let zero = "$dir/zero"
+    std.sys.Fs.make_dir_all(zero)?
+    std.sys.write_text("$zero/manifest.json", base())?
+    std.sys.Fs.symlink("/dev/zero", "$zero/main.lua")?
+    assert load_error(zero) == bad_script
+
+    let linked = "$dir/linked"
+    std.sys.Fs.make_dir_all(linked)?
+    std.sys.Fs.symlink("$good/manifest.json", "$linked/manifest.json")?
+    std.sys.write_text("$linked/main.lua", "")?
+    assert load_error(linked) == bad_manifest
+
+    let nested = "$dir/nested"
+    std.sys.Fs.make_dir_all("$nested/main.lua")?
+    std.sys.write_text("$nested/manifest.json", base())?
+    assert load_error(nested) == bad_script
+
+    let big = plugin_folder(dir, "big")?
+    std.sys.write_text("$big/main.lua", " ".repeat(262_144))?
+    assert load_error(big) == .None
+    std.sys.write_text("$big/main.lua", " ".repeat(262_145))?
+    assert load_error(big) == bad_script
+
+    let long = plugin_folder(dir, "long")?
+    std.sys.write_text("$long/manifest.json", "${base()}${" ".repeat(16_384 - base().len())}")?
+    assert load_error(long) == .None
+    std.sys.write_text("$long/manifest.json", "${base()}${" ".repeat(16_385 - base().len())}")?
+    assert load_error(long) == bad_manifest
+}
+
+test "hostile folders are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/plugins")?
+        check_folder("/plugins")?
+    }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.with_prefix("plugins")?
+        defer temp.close()?
+        check_folder(temp.path())?
+    }
+}
