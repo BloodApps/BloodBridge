@@ -1,0 +1,6 @@
+Package {
+    name: "bridge"
+    entry: "bridge.main"
+    // Only writes to the terminal.
+    caps: [.Stdio]
+}
