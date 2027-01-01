@@ -24,7 +24,7 @@ priv fn load_font(mut sh: ui.Window, face: u8, folder: str, f: theme.Font) needs
 pub fn native_theme(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
 
 /// Opens the window and keeps it until it is closed. The service goes on.
-pub fn run_window() -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process } {
+pub fn run_window() -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
     let app = App {
         german_system: german_system(std.sys.Env.var("LC_ALL"), std.sys.Env.var("LC_MESSAGES"), std.sys.Env.var("LANG")),
     }

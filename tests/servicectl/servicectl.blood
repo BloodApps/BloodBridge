@@ -2,7 +2,7 @@
 /// sends hand-written messages and pretends to be a service of another version.
 namespace servicectl
 
-priv const USAGE: str = "usage: servicectl state PROGRAM | set PROGRAM THEME System|English|German System|Dark|Light | stop | raw TEXT | oversize | silent | pretend VERSION | drop | cycle PROGRAM"
+priv const USAGE: str = "usage: servicectl state PROGRAM | set PROGRAM THEME System|English|German System|Dark|Light | stop | raw TEXT | oversize | silent | pretend VERSION | drop | linger MILLISECONDS | cycle PROGRAM"
 
 priv fn print(line: str) needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())? } catch {
@@ -11,7 +11,7 @@ priv fn print(line: str) needs { std.sys.Stdio } {
 }
 
 // Calls `client` and prints the state as JSON or the error.
-priv fn call(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+priv fn call(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock } {
     try {
         if args[0] == "stop" {
             print(if client.stop()? { "stopped" } else { "not running" })
@@ -118,6 +118,33 @@ priv fn pretend(version: u32) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Uni
     }
 }
 
+// Takes each connection and closes it after `wait` milliseconds without an answer, until it is
+// killed.
+priv fn linger(wait: i64) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        let listener = std.sys.Unix.listen_with_mode(socket(), 4i32, 384u32)?
+        defer std.sys.Net.close_quiet(move listener)
+        print("listening")
+        while true {
+            let conn = std.sys.Unix.accept(listener)?
+            defer std.sys.Net.close_quiet(move conn)
+            // A client that only checks whether somebody listens closes at once.
+            let asked = try {
+                let _ = protocol.recv_frame(conn)?
+                true
+            } catch {
+                protocol.FrameError.Closed => false,
+                protocol.FrameError.TooLong { .. } => false,
+                std.sys.IoError { .. } => false,
+            }
+            if asked { std.tasks.sleep(std.time.millis(wait)) ?? () }
+        }
+        0u8
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("servicectl: cannot listen"); 1u8 },
+    }
+}
+
 // Takes one connection, closes it without an answer and removes the socket.
 priv fn drop_one() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
     try {
@@ -140,7 +167,7 @@ priv fn drop_one() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.
 
 // Starts and stops the service three times and then stays alive, so that the test can look for
 // zombies among its children.
-priv fn cycle(program: str) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+priv fn cycle(program: str) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.sys.Clock } {
     for i in 0u64..3u64 {
         let state: Vec<str> = ["state", program.clone()]
         let stop: Vec<str> = ["stop"]
@@ -158,6 +185,7 @@ pub fn main() -> u8 {
         if args.len() == 2 && args[0] == "raw" { return raw("raw", args[1]) }
         if args.len() == 1 && (args[0] == "oversize" || args[0] == "silent") { return raw(args[0], "") }
         if args.len() == 1 && args[0] == "drop" { return drop_one() }
+        if args.len() == 2 && args[0] == "linger" { return linger((std.num.parse_u64(args[1]) ?? 0).to_i64()) }
         if args.len() == 2 && args[0] == "cycle" { return cycle(args[1]) }
         if args.len() == 2 && args[0] == "pretend" { return pretend((std.num.parse_u64(args[1]) ?? 0).to_u32()) }
         let known = (args.len() == 1 && args[0] == "stop") || (args.len() == 2 && args[0] == "state") || (args.len() == 5 && args[0] == "set")

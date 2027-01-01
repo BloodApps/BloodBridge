@@ -46,7 +46,7 @@ pub fn program_folder() -> str needs { std.sys.Fs } {
 }
 
 /// `bloodbridge stop`.
-pub fn stop_service() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } {
+pub fn stop_service() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks, std.sys.Clock } {
     try {
         let ran = client.stop()?
         say(if ran { "BloodBridge service stopped\n" } else { "BloodBridge service was not running\n" })
@@ -73,7 +73,7 @@ priv fn say(line: str) -> u8 needs { std.sys.Stdio } {
 ///
 /// `env` is the environment of the program: the environment of the system itself cannot be read in a
 /// task, so the worker reads this copy.
-pub fn worker(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<bridge.Answer>, env: std.sys.EnvMap) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+pub fn worker(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<bridge.Answer>, env: std.sys.EnvMap) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks, std.sys.Clock } {
     provide { SnapshotEnv(env) } { serve(asks, answers) }
 }
 
@@ -87,7 +87,7 @@ priv layer SnapshotEnv(env: view std.sys.EnvMap): std.sys.Env {
     fn hostname() -> str fails { std.sys.IoError } { "" }
 }
 
-priv fn serve(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<bridge.Answer>) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+priv fn serve(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<bridge.Answer>) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks, std.sys.Clock } {
     let program = service_program() ?? ""
     let failed = false
     let rounds: u64 = 0
@@ -109,7 +109,7 @@ priv fn serve(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<brid
     }
 }
 
-priv fn ask_service(program: str, move ask: Option<bridge.Ask>) -> (bridge.Answer, bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+priv fn ask_service(program: str, move ask: Option<bridge.Ask>) -> (bridge.Answer, bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks, std.sys.Clock } {
     let saved = ask is .Some(.Save { .. })
     try {
         let state = match move ask {
