@@ -14,7 +14,8 @@ pub enum ClientError {
     UnsafeServer,
     /// The program could not be started, or no service listened within about 5 seconds.
     CannotStart,
-    /// The service closed the connection, did not answer in time or answered nonsense.
+    /// The service did not answer in time, answered nonsense, or kept closing the connection for
+    /// about 5 seconds.
     NoAnswer,
     /// The service speaks another version of the interface; `service` is its `protocol.VERSION`.
     WrongVersion { service: u32 },
@@ -25,6 +26,9 @@ pub enum ClientError {
 priv const TIMEOUT_MS: i64 = 3000
 priv const TRIES: u64 = 250
 priv const PAUSE_MS: i64 = 20
+// Tries without a service after which the program is started again.
+priv const RESTART_TRIES: u64 = 50
+priv const DETACH_NS: u64 = 5000000000
 
 // What one connection brought.
 priv enum Exchange {
@@ -32,6 +36,9 @@ priv enum Exchange {
     // There is no socket, or nobody listens on it.
     NotRunning,
     Foreign,
+    // The connection was closed or reset, for example by a service that is ending.
+    Lost,
+    // No answer in time, or nonsense.
     Broken,
 }
 
@@ -68,11 +75,13 @@ priv fn exchange(path: str, move request: protocol.Request) -> Exchange needs { 
             // 111 = ECONNREFUSED
             .NotFound | .Other { code: 111 } => .NotRunning,
             .Denied => .Foreign,
+            // 104 = ECONNRESET, 107 = ENOTCONN
+            .BrokenPipe | .Other { code: 104 } | .Other { code: 107 } => .Lost,
             _ => .Broken,
         },
         std.tasks.Timeout => .Broken,
         protocol.FrameError.TooLong { .. } => .Broken,
-        protocol.FrameError.Closed => .Broken,
+        protocol.FrameError.Closed => .Lost,
         std.Malformed { .. } => .Broken,
     }
 }
@@ -93,12 +102,15 @@ priv fn read_reply(text: str) -> protocol.Reply fails { ClientError } {
     }
 }
 
-// Starts `program` in a session of its own, so that it outlives this process.
+// Starts `program` as a service. It runs as `program --detach`, which starts the service in the
+// background and ends; waiting for that run leaves the service no child of this process.
 priv fn start(program: str) needs { std.sys.Process } fails { ClientError } {
     let command = std.sys.command(program)
+    command.args.push("--detach")
     // So that the service does not keep the caller's folder in use. A relative program path needs
     // that folder to be found.
     if program.starts_with("/") { command.cwd = "/" }
+    std.sys.timeout(mut command, DETACH_NS)
     let options = std.sys.SpawnOptions {
         stdin: .Null,
         stdout: .Null,
@@ -107,64 +119,25 @@ priv fn start(program: str) needs { std.sys.Process } fails { ClientError } {
         reset_sigpipe: false,
         detached: true,
     }
-    try {
+    let started = try {
         let child = std.sys.spawn_io(command, options)?
-        match std.sys.IoChild.detach(move child) {
-            .Ok(_) => {},
-            // Only Windows can fail here.
-            .Err(std.sys.IoDetachError { child, error }) => {
-                let _ = std.sys.IoChild.abort(move child)
-                fail ClientError.CannotStart
-            },
+        match std.sys.IoChild.wait(move child)? {
+            .Code { code } => code == 0,
+            .Signal { .. } => false,
+            .Unknown => false,
         }
     } catch {
-        std.sys.IoError { .. } => fail .CannotStart,
-        ClientError.CannotStart => fail .CannotStart,
-        ClientError.NoRuntimeDir | ClientError.UnsafeServer | ClientError.NoAnswer => fail .CannotStart,
-        ClientError.WrongVersion { .. } | ClientError.Refused { .. } => fail .CannotStart,
+        // 10 = ECHILD: the caller ignores `SIGCHLD`, so the system has already collected the run.
+        std.sys.IoError { kind, .. } => kind is .Other { code: 10 },
     }
-}
-
-// Starts the service and repeats the request until it answers.
-priv fn start_and_ask(program: str, path: str, request: protocol.Request) -> protocol.Reply needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { ClientError } {
-    start(program)?
-    for i in 0u64..TRIES {
-        std.tasks.sleep(std.time.millis(PAUSE_MS)) ?? ()
-        match exchange(path, request.clone()) {
-            .Answered { text } => return read_reply(text)?,
-            .NotRunning => {},
-            .Foreign => fail .UnsafeServer,
-            .Broken => fail .NoAnswer,
-        }
-    }
-    fail .CannotStart
-}
-
-// Asks the running service, starting `program` if none runs.
-priv fn ask(program: str, path: str, request: protocol.Request) -> protocol.Reply needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { ClientError } {
-    match exchange(path, request.clone()) {
-        .Answered { text } => read_reply(text)?,
-        .NotRunning => start_and_ask(program, path, request)?,
-        .Foreign => fail .UnsafeServer,
-        .Broken => fail .NoAnswer,
-    }
+    if !started { fail .CannotStart }
 }
 
 // Ends the service that listens on `path` and waits until it no longer answers. False if none
 // was running.
 priv fn stop_at(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ClientError } {
-    match exchange(path, .Stop) {
-        .NotRunning => return false,
-        .Foreign => fail .UnsafeServer,
-        .Broken => fail .NoAnswer,
-        // A service of any version obeys `Stop`, so only the reply counts, not its number.
-        .Answered { text } => {
-            let stopping = try { std.json.decode<protocol.Answer>(text)?.reply is .Stopping } catch {
-                std.json.Bad { .. } => false,
-            }
-            if !stopping { fail .NoAnswer }
-        },
-    }
+    if exchange_is_over(path) { return false }
+    if !request_stop(path)? && !exchange_is_over(path) { fail .NoAnswer }
     // A service may answer before it has removed its socket.
     for i in 0u64..TRIES {
         if exchange_is_over(path) { return true }
@@ -187,37 +160,88 @@ priv fn exchange_is_over(path: str) -> bool needs { std.sys.Unix, std.sys.Net, s
     }
 }
 
-// Sends a request that is answered with the state. An older service is replaced once.
+// Sends a request that is answered with the state, within one deadline of about 5 seconds.
+// Starts `program` if no service runs, and again if none listens after a while. Repeats a request
+// whose connection was closed. An older service is told to stop, and `program` takes its place.
 priv fn state_request(program: str, request: protocol.Request) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { ClientError } {
     let path = socket()?
-    let reply = try {
-        ask(program, path, request)?
-    } catch {
-        ClientError.WrongVersion { service } => {
-            if service > protocol.VERSION { fail .WrongVersion { service } }
-            stop_at(path)?
-            start_and_ask(program, path, request)?
-        },
-        ClientError.NoRuntimeDir => fail .NoRuntimeDir,
-        ClientError.UnsafeServer => fail .UnsafeServer,
-        ClientError.CannotStart => fail .CannotStart,
-        ClientError.NoAnswer => fail .NoAnswer,
-        ClientError.Refused { reason } => fail .Refused { reason },
+    let next_start: u64 = 0
+    let replaced = false
+    let started_since = false
+    let closed = false
+    for i in 0u64..TRIES {
+        match exchange(path, request.clone()) {
+            .Answered { text } => {
+                let older = try {
+                    return match read_reply(text)? {
+                        .State { state } => state,
+                        .Failed { reason } => fail .Refused { reason },
+                        .WrongVersion => fail .WrongVersion { service: protocol.VERSION },
+                        .Stopping => fail .NoAnswer,
+                    }
+                } catch {
+                    ClientError.WrongVersion { service } => {
+                        if service >= protocol.VERSION || (replaced && started_since) {
+                            fail .WrongVersion { service }
+                        }
+                        true
+                    },
+                    ClientError.NoRuntimeDir => fail .NoRuntimeDir,
+                    ClientError.UnsafeServer => fail .UnsafeServer,
+                    ClientError.CannotStart => fail .CannotStart,
+                    ClientError.NoAnswer => fail .NoAnswer,
+                    ClientError.Refused { reason } => fail .Refused { reason },
+                }
+                if older && request_stop(path)? {
+                    replaced = true
+                    started_since = false
+                    next_start = i + 1
+                }
+            },
+            .NotRunning => {
+                closed = false
+                if i >= next_start {
+                    start(program)?
+                    started_since = true
+                    next_start = i + RESTART_TRIES
+                }
+            },
+            .Lost => { closed = true },
+            .Foreign => fail .UnsafeServer,
+            .Broken => fail .NoAnswer,
+        }
+        std.tasks.sleep(std.time.millis(PAUSE_MS)) ?? ()
     }
-    match reply {
-        .State { state } => state,
-        .Failed { reason } => fail .Refused { reason },
-        .WrongVersion => fail .WrongVersion { service: protocol.VERSION },
-        .Stopping => fail .NoAnswer,
+    if closed { fail .NoAnswer }
+    fail .CannotStart
+}
+
+// Tells the service on `path` to stop. True once it has agreed or nobody listens; false if the
+// connection was closed first.
+priv fn request_stop(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ClientError } {
+    match exchange(path, .Stop) {
+        .NotRunning => true,
+        .Foreign => fail .UnsafeServer,
+        .Lost => false,
+        .Broken => fail .NoAnswer,
+        // A service of any version obeys `Stop`, so only the reply counts, not its number.
+        .Answered { text } => {
+            let stopping = try { std.json.decode<protocol.Answer>(text)?.reply is .Stopping } catch {
+                std.json.Bad { .. } => false,
+            }
+            if !stopping { fail .NoAnswer }
+            true
+        },
     }
 }
 
 /// Returns what the service knows, starting `program` first if no service of this user runs.
 ///
-/// `program` is the path of `bloodbridged`. It is started detached, so the service keeps running
-/// after the caller ends. A running service that is older than this client is stopped and
-/// `program` is started in its place, once. Takes up to about 5 seconds when the service has to
-/// start.
+/// `program` is the path of `bloodbridged`. It is run as `program --detach` and waited for, so the
+/// service is no child of the caller: it keeps running after the caller ends and leaves no zombie
+/// in it when it ends first. A running service that is older than this client is stopped and
+/// `program` is started in its place. A request whose connection is closed is sent again. Takes
+/// up to about 5 seconds when the service has to start.
 pub fn state(program: str) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { ClientError } {
     state_request(program, .State)?
 }

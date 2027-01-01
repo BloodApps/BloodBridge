@@ -54,6 +54,8 @@ same user can read unlocked items, and the probe does not wipe secrets from memo
 
 1. Use `$XDG_RUNTIME_DIR/<app>/hub.sock`. Do not start if the variable is unset or relative.
    Linux allows 107 bytes for the path.
+   `listen_with_mode` first binds in a folder `.bsXXXXXXXX/s` beside it, so the path of
+   `<app>/hub.sock` may have only 102 bytes.
 2. Check that the runtime folder belongs to your user and that nobody else may write to it.
    Create the folder in it with mode 0700 and check owner and mode, even if it existed
    already. Read both from one descriptor with `std.os.DirFd.open_dir_nofollow` and

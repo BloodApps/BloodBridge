@@ -37,15 +37,14 @@ priv struct StorageError {}
 // Makes sure the folder exists, belongs to `uid` and has mode 0700. A link to a folder of this
 // user is followed, so that the configuration can be kept elsewhere.
 priv fn prepare_storage(dir: str, uid: u32) needs { std.sys.Fs, std.os.Libc } fails { StorageError, std.sys.IoError } {
-    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
-    // 448 = 0o700
-    try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
-        std.sys.IoError { kind, path } => if !(kind is .Exists) { fail std.sys.IoError { kind, path } },
-    }
+    // The configuration folder, such as `~/.config`, is private too if it has to be made.
+    let parent = std.path.parent(dir) ?? "/"
+    std.sys.Fs.make_dir_all(std.path.parent(parent) ?? "/")?
+    create_private_dir(parent)?
+    create_private_dir(dir)?
     if !owned_by(dir, uid) { fail StorageError {} }
-    let fd = std.sys.Fs.open(dir, std.sys.OpenHow.Read)?
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.set_file_mode(fd, 448u32)?
+    // Also for a folder that existed. 448 = 0o700
+    set_mode(dir, 448u32)?
 }
 
 priv fn owned_by(path: str, uid: u32) -> bool needs { std.os.Libc } {
@@ -85,8 +84,8 @@ priv fn load_settings(dir: str) -> protocol.Settings needs { std.sys.Fs, std.sys
 priv fn save_settings(dir: str, uid: u32, settings: protocol.Settings) needs { std.sys.Fs, std.os.Libc } fails { StorageError, std.sys.IoError, std.os.Errno } {
     prepare_storage(dir, uid)?
     let path = "$dir/settings.json"
-    // The atomic save keeps the mode of an existing file, so correct it first. A new file gets
-    // mode 0600 anyway. 384 = 0o600
+    // The atomic save keeps the mode of an existing file, so correct it first. This also refuses a
+    // link. 384 = 0o600
     try {
         let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -95,4 +94,6 @@ priv fn save_settings(dir: str, uid: u32, settings: protocol.Settings) needs { s
         std.sys.IoError { kind, path } => if !(kind is .NotFound) { fail std.sys.IoError { kind, path } },
     }
     std.os.save_atomic(path, std.bytes.of_str(std.json.encode(settings)).view_of())?
+    // A new file is made with the umask of whoever started the service taken off.
+    set_mode(path, 384u32)?
 }

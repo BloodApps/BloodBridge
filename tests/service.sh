@@ -256,6 +256,158 @@ XDG_RUNTIME_DIR=relative check "the service refuses a relative runtime folder" e
 XDG_RUNTIME_DIR=relative check "the client refuses it too" refused "NoRuntimeDir" state "$bridged"
 check "a program that cannot start fails CannotStart" refused "CannotStart" state "$work/bin/missing"
 
+# --- The socket or its folder is removed ---
+check "starts for the removal checks" serve
+rm "$sock"
+check "a service without its socket ends" ends "$pid"
+check "the next call starts another" says '"theme"' state "$bridged"
+says stopped stop >/dev/null
+await count 0
+check "starts directly once more" serve
+rm -rf "$dir"
+check "a new service starts while the old one still runs" says '"theme"' state "$bridged"
+check "the old one ends" ends "$pid"
+check "and leaves the new socket" test -S "$sock"
+check "which still answers" listening
+check "one service is left" await count 1
+says stopped stop >/dev/null
+await count 0
+
+# --- A suspended service ---
+check "starts to be suspended" serve
+kill -STOP "$pid"
+held=()
+for _ in $(seq 20); do
+    timeout 20 "$ctl" silent >/dev/null 2>&1 &
+    held+=("$!")
+done
+sleep 0.5
+check "a second start still ends, although the backlog is full" exits 0 "already running"
+kill -CONT "$pid"
+for p in "${held[@]}"; do wait "$p"; done
+says stopped stop >/dev/null
+check "the suspended one ends after all" ends "$pid"
+
+# --- No file descriptor left for accept ---
+if command -v prlimit >/dev/null; then
+    check "starts for the descriptor check" serve
+    limit=$(prlimit --pid "$pid" --nofile --output SOFT --noheadings | tr -d ' ')
+    prlimit --pid "$pid" --nofile=3:
+    timeout 20 "$ctl" raw '{"protocol":1,"request":"State"}' >"$work/limited" 2>&1 &
+    waiting=$!
+    check "a failing accept is logged" await grep -q "cannot accept" "$log"
+    sleep 0.3
+    check "and does not end the service" kill -0 "$pid"
+    prlimit --pid "$pid" --nofile="$limit":
+    wait "$waiting"
+    check "the waiting client is answered later" grep -q '"State"' "$work/limited"
+    says stopped stop >/dev/null
+    ends "$pid"
+else
+    echo "SKIP a failing accept: needs prlimit"
+fi
+
+# --- No zombies in the caller ---
+zombies() { # parent
+    local f line n=0
+    for f in /proc/[0-9]*/stat; do
+        line=$(cat "$f" 2>/dev/null) || continue
+        case ${line##*) } in "Z $1 "*) n=$((n + 1)) ;; esac
+    done
+    echo "$n"
+}
+"$ctl" cycle "$bridged" >"$work/cycle.log" 2>&1 &
+caller=$!
+check "one caller starts and stops three times" await grep -q cycled "$work/cycle.log"
+check "the three services have ended" await count 0
+sleep 0.3
+check "the caller has no zombie children" test "$(zombies "$caller")" -eq 0
+{ kill "$caller"; wait "$caller"; } 2>/dev/null
+
+# --- A closed connection, a start that fails once, many clients and an older service ---
+dropper() {
+    "$ctl" drop >"$work/drop.log" 2>&1 &
+    pid=$!
+    await grep -q listening "$work/drop.log"
+}
+check "a service that closes without an answer listens" dropper
+check "the request is sent again" says '"theme"' state "$bridged"
+ends "$pid"
+check "it had closed the first one" grep -q dropped "$work/drop.log"
+says stopped stop >/dev/null
+await count 0
+cat >"$work/bin/once" <<ONCE
+#!/bin/sh
+if [ ! -e "$work/tried" ]; then : >"$work/tried"; exit 0; fi
+exec "$bridged" "\$@"
+ONCE
+chmod 755 "$work/bin/once"
+check "a start that brings no service is repeated" says '"theme"' state "$work/bin/once"
+says stopped stop >/dev/null
+await count 0
+all=1
+for round in $(seq 5); do
+    pretend 0 || all=0
+    callers=()
+    for i in $(seq 8); do
+        timeout 20 "$ctl" state "$bridged" >"$work/replace.$i" 2>&1 &
+        callers+=("$!")
+    done
+    for i in $(seq 8); do
+        wait "${callers[$((i - 1))]}" || { all=0; echo "     round $round: $(cat "$work/replace.$i")"; }
+    done
+    ends "$pid" || all=0
+    says stopped stop >/dev/null
+    await count 0 || all=0
+done
+check "8 clients replacing an older service are all answered, 5 times" test "$all" -eq 1
+
+# --- The length of the socket path ---
+# 102 bytes are the most: the folder, "/bloodbridge/hub.sock" (21) and nothing more.
+pad=$((81 - ${#work} - 1))
+if [ "$pad" -gt 0 ]; then
+    long=$work/$(printf 'r%.0s' $(seq "$pad"))
+    mkdir -m 700 "$long" "${long}r"
+    XDG_RUNTIME_DIR=$long check "a socket path of 102 bytes works" says '"theme"' state "$bridged"
+    check "it has that length" test "$(printf %s "$long/bloodbridge/hub.sock" | wc -c)" -eq 102
+    XDG_RUNTIME_DIR=$long says stopped stop >/dev/null
+    XDG_RUNTIME_DIR=${long}r check "one of 103 bytes does not" exits 1 "longer than 102 bytes"
+else
+    echo "SKIP the length of the socket path: the temporary folder is too long"
+fi
+
+# --- A caller's umask ---
+mkdir -m 700 "$work/run2" "$work/home2"
+masked() { (
+    umask 0277
+    export XDG_RUNTIME_DIR=$work/run2 HOME=$work/home2 XDG_CONFIG_HOME=
+    "$@"
+); }
+check "starts under umask 0277" masked says '"theme"' set "$bridged" masked System System
+check "the socket folder has mode 700 then" test "$(mode "$work/run2/bloodbridge")" = 700
+check "the lock file has mode 600" test "$(mode "$work/run2/bloodbridge/hub.lock")" = 600
+check "a new ~/.config has mode 700" test "$(mode "$work/home2/.config")" = 700
+check "the storage folder too" test "$(mode "$work/home2/.config/bloodbridge")" = 700
+check "the settings file has mode 600 then" test "$(mode "$work/home2/.config/bloodbridge/settings.json")" = 600
+masked says stopped stop >/dev/null
+await count 0
+check "and starts again later" masked says '"theme":"masked"' state "$bridged"
+check "where settings can be saved again" masked says '"theme":"again"' set "$bridged" again System System
+masked says stopped stop >/dev/null
+await count 0
+
+# --- A linked settings file ---
+echo '{"theme":"linked"}' >"$work/elsewhere.json"
+rm -f "$settings"
+ln -s "$work/elsewhere.json" "$settings"
+check "a linked settings file is read" says '"theme":"linked"' state "$bridged"
+check "but cannot be saved" refused "Refused the settings could not be saved" set "$bridged" other System System
+check "the link stays" test -L "$settings"
+check "and its target unchanged" test "$(cat "$work/elsewhere.json")" = '{"theme":"linked"}'
+says stopped stop >/dev/null
+rm -f "$settings"
+await count 0
+
 # --- Another user ---
 if [ "$(id -u)" -ne 0 ] || ! command -v setpriv >/dev/null; then
     echo "SKIP client and service refuse another user: needs root and setpriv"

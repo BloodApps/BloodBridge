@@ -2,7 +2,7 @@
 /// sends hand-written messages and pretends to be a service of another version.
 namespace servicectl
 
-priv const USAGE: str = "usage: servicectl state PROGRAM | set PROGRAM THEME System|English|German System|Dark|Light | stop | raw TEXT | oversize | silent | pretend VERSION"
+priv const USAGE: str = "usage: servicectl state PROGRAM | set PROGRAM THEME System|English|German System|Dark|Light | stop | raw TEXT | oversize | silent | pretend VERSION | drop | cycle PROGRAM"
 
 priv fn print(line: str) needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())? } catch {
@@ -118,12 +118,47 @@ priv fn pretend(version: u32) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Uni
     }
 }
 
+// Takes one connection, closes it without an answer and removes the socket.
+priv fn drop_one() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    try {
+        let path = socket()
+        let listener = std.sys.Unix.listen_with_mode(path, 4i32, 384u32)?
+        defer std.sys.Net.close_quiet(move listener)
+        print("listening")
+        let conn = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move conn)
+        let _ = protocol.recv_frame(conn)?
+        std.sys.Fs.remove(path)?
+        print("dropped")
+        0u8
+    } catch {
+        protocol.FrameError.Closed => 1u8,
+        protocol.FrameError.TooLong { .. } => 1u8,
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("servicectl: cannot listen"); 1u8 },
+    }
+}
+
+// Starts and stops the service three times and then stays alive, so that the test can look for
+// zombies among its children.
+priv fn cycle(program: str) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    for i in 0u64..3u64 {
+        let state: Vec<str> = ["state", program.clone()]
+        let stop: Vec<str> = ["stop"]
+        if call(state) != 0u8 || call(stop) != 0u8 { return 1u8 }
+    }
+    print("cycled")
+    std.tasks.sleep(std.time.millis(20000)) ?? ()
+    0u8
+}
+
 /// Runs one command of the test tool. Exits 2 on wrong arguments and 1 when the command fails.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() == 2 && args[0] == "raw" { return raw("raw", args[1]) }
         if args.len() == 1 && (args[0] == "oversize" || args[0] == "silent") { return raw(args[0], "") }
+        if args.len() == 1 && args[0] == "drop" { return drop_one() }
+        if args.len() == 2 && args[0] == "cycle" { return cycle(args[1]) }
         if args.len() == 2 && args[0] == "pretend" { return pretend((std.num.parse_u64(args[1]) ?? 0).to_u32()) }
         let known = (args.len() == 1 && args[0] == "stop") || (args.len() == 2 && args[0] == "state") || (args.len() == 5 && args[0] == "set")
         if !known {

@@ -70,5 +70,6 @@ pub fn socket_dir(runtime_dir: str) -> str { "$runtime_dir/bloodbridge" }
 
 /// The path of the service's socket below `runtime_dir`, the value of `XDG_RUNTIME_DIR`.
 ///
-/// Linux allows at most 107 bytes for the whole path.
+/// The service can listen only on a path of at most 102 bytes: it first binds the socket in a
+/// folder beside it, and Linux allows 107 bytes there.
 pub fn socket_path(runtime_dir: str) -> str { "$runtime_dir/bloodbridge/hub.sock" }
