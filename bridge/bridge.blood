@@ -1,19 +1,25 @@
-/// BloodBridge, the central hub of the Blood apps. Only the project skeleton is here so far.
+/// BloodBridge, the central hub of the Blood apps: the window and its commands.
 namespace bridge
 
-/// Returns the line that says what this program can do, without a line break.
-pub fn status() -> str {
-    "BloodBridge: nothing is built yet"
-}
+priv const USAGE: str = "Usage: bloodbridge [stop]\n\n  (nothing)  open the window\n  stop       end the background service\n"
 
-/// Writes `bridge.status` and a line break to standard output.
+/// Opens the window, or with the argument `stop` ends the background service, which needs no display.
 ///
-/// The exit status is 0, or 1 if standard output cannot be written.
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        std.sys.Stdio.write_out("${status()}\n")?
-        0
-    } catch {
-        std.sys.IoError { .. } => 1
+/// The exit status is 0, 1 if the service could not be stopped, and 2 for a wrong argument or if the
+/// window cannot be opened.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process } {
+    let first = std.sys.Env.arg(0)
+    let more = std.sys.Env.arg(1) is .Some(_)
+    match first {
+        .None => {
+            provide { ui.WindowHost, std.tasks.PoolTasks } { run_window() }
+        }
+        .Some(a) if a == "stop" && !more => {
+            provide { std.tasks.PoolTasks } { stop_service() }
+        }
+        .Some(a) => {
+            std.sys.Stdio.eprintln(USAGE.clone())
+            2
+        }
     }
 }

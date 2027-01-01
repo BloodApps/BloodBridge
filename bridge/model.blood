@@ -1,0 +1,185 @@
+/// What the window keeps, and what it does with a message.
+namespace bridge
+
+/// The pages of the sidebar, in its order.
+@derive(Copy, Eq, Show)
+pub enum Page { Overview, Accounts, Models, Apps, Connectors, Settings }
+
+/// All pages, in the order of the sidebar.
+pub fn pages() -> Vec<bridge.Page> { [.Overview, .Accounts, .Models, .Apps, .Connectors, .Settings] }
+
+/// The name of a page.
+pub fn page_title(page: bridge.Page) -> bridge.Text {
+    match page {
+        .Overview => .Overview,
+        .Accounts => .Accounts,
+        .Models => .Models,
+        .Apps => .Apps,
+        .Connectors => .Connectors,
+        .Settings => .Settings,
+    }
+}
+
+/// What the user did.
+@derive(Copy)
+pub enum Msg {
+    Go { page: bridge.Page },
+    Retry,
+    ThemeMenu,
+    ThemeChoice { action: controls.ChoiceAction },
+    ModeChoice { at: u64 },
+    LanguageChoice { at: u64 },
+    Window { action: controls.WindowAction },
+}
+
+/// The state of the window.
+pub struct App {
+    pub page: bridge.Page = .Overview
+    /// What the service said last. `.None` until it answered once.
+    pub data: Option<protocol.State> = .None
+    /// `.Some` while the service cannot be reached.
+    pub error: Option<client.ClientError> = .None
+    /// The settings in use. They lead the ones of `data` while a change is on its way.
+    pub settings: protocol.Settings = protocol.default_settings()
+    /// Changes of the settings that the service has not answered yet.
+    pub saving: u64 = 0
+    pub german_system: bool = false
+    pub light_system: bool = false
+    /// The menu of the themes is open.
+    pub menu: bool = false
+    /// Where the button of that menu is.
+    pub menu_at: ui.Rect = ui.Rect.zero()
+    /// The line of the menu that has the keyboard.
+    pub menu_line: u64 = 0
+    /// The window draws its own title bar, with the window buttons.
+    pub own_frame: bool = true
+    pub maximized: bool = false
+    /// Nothing moves, for pictures.
+    pub still: bool = false
+    /// For the window to do after the event: `Window.frame` is not there in `update`.
+    pub window_op: Option<controls.WindowAction> = .None
+    /// For the worker.
+    pub asks: Vec<bridge.Ask> = []
+}
+
+/// The language of the texts.
+pub fn App.lang(s: bridge.App) -> bridge.Lang { language_of(s.settings.language, s.german_system) }
+
+/// Whether the window is light.
+pub fn App.light(s: bridge.App) -> bool {
+    match s.settings.mode {
+        .Dark => false,
+        .Light => true,
+        .System => s.light_system,
+    }
+}
+
+/// The theme and mode as the controls take them, with the face slots of `load_fonts`.
+pub fn App.look(s: bridge.App) -> controls.Look {
+    let look = controls.Look.of(theme.find(s.settings.theme), s.light())
+    look.text = TEXT_FACE
+    look.strong = STRONG_FACE
+    look.code = CODE_FACE
+    look.less_motion = s.still
+    look
+}
+
+/// Takes in what the worker said. Returns whether the window looks different now.
+pub fn App.hear(mut s: bridge.App, move answer: bridge.Answer) -> bool {
+    match move answer {
+        .State { state, saved } => {
+            if saved && s.saving > 0 { s.saving -= 1 }
+            let changed = s.error is .Some(_) || s.data is .None || (s.data is .Some(old) && std.json.encode(old) != std.json.encode(state))
+            s.error = .None
+            let adopt = s.saving == 0 && s.settings != state.settings
+            if adopt { s.settings = copy_settings(state.settings) }
+            s.data = .Some(move state)
+            changed || adopt
+        }
+        .Failed { error, saved } => {
+            if saved && s.saving > 0 { s.saving -= 1 }
+            let changed = match s.error {
+                .Some(old) => error_text(old, false) != error_text(error, false),
+                .None => true,
+            }
+            s.error = .Some(move error)
+            changed
+        }
+        .SystemLight { light } => {
+            let changed = s.light_system != light && s.settings.mode == .System
+            s.light_system = light
+            changed
+        }
+    }
+}
+
+priv fn copy_settings(v: protocol.Settings) -> protocol.Settings {
+    protocol.Settings { theme: v.theme.clone(), language: v.language, mode: v.mode }
+}
+
+priv fn save(mut s: bridge.App) {
+    s.saving += 1
+    s.asks.push(.Save { settings: copy_settings(s.settings) })
+}
+
+/// The place of the theme in use in `theme.all()`.
+pub fn theme_place(id: str) -> u64 {
+    let all = theme.all()
+    let found = theme.find(id)
+    for i in 0..all.len() { if all[i].id == found.id { return i } }
+    0
+}
+
+/// Does what a message asks for.
+pub fn update(mut s: bridge.App, move msg: bridge.Msg, move cmds: ui.Cmds<bridge.Msg>) -> ui.Cmds<bridge.Msg> {
+    match move msg {
+        .Go { page } => {
+            s.page = page
+            s.menu = false
+        }
+        .Retry => {
+            s.error = .None
+            s.data = .None
+            s.asks.push(.Refresh)
+        }
+        .ThemeMenu => {
+            s.menu = !s.menu
+            if s.menu {
+                s.menu_line = theme_place(s.settings.theme)
+                cmds.focus(controls.choice_item_id(root_id(), "menu", s.menu_line))
+            }
+        }
+        .ThemeChoice { action } => {
+            let count = theme.all().len()
+            match action {
+                .Pick { choice } => {
+                    let all = theme.all()
+                    if choice < all.len() {
+                        s.settings.theme = all[choice].id.clone()
+                        save(mut s)
+                    }
+                    s.menu = false
+                    cmds.focus(theme_button_id())
+                }
+                .Close => {
+                    s.menu = false
+                    cmds.focus(theme_button_id())
+                }
+                .Step { down } => {
+                    s.menu_line = (s.menu_line + if down { 1 } else { count - 1 }) % count
+                    cmds.focus(controls.choice_item_id(root_id(), "menu", s.menu_line))
+                }
+            }
+        }
+        .ModeChoice { at } => {
+            s.settings.mode = match at { 0 => .System, 1 => .Light, _ => .Dark }
+            save(mut s)
+        }
+        .LanguageChoice { at } => {
+            s.settings.language = match at { 0 => .System, 1 => .German, _ => .English }
+            save(mut s)
+        }
+        .Window { action } => s.window_op = .Some(action),
+    }
+    move cmds
+}

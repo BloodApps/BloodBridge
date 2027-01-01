@@ -1,0 +1,116 @@
+/// Every text of the window, in English and German side by side.
+namespace bridge
+
+/// The language the texts are shown in.
+@derive(Copy, Eq, Show)
+pub enum Lang { English, German }
+
+/// One text.
+@derive(Copy, Eq, Show)
+pub enum Text {
+    Overview, Accounts, Models, Apps, Connectors, Settings,
+    ReadyNote, ConnectedNote, RunningNote,
+    NoAccounts, NoModels, NoApps, NoConnectors,
+    Ready, NotReady, Running, Off, Connected, On,
+    ModelsHint,
+    Account, AccountSub, NotSignedIn, Appearance, Theme, Mode, Language, System, Dark, Light, German, English,
+    Service, ServiceRunning, ServiceUnreachable, ServiceConnecting,
+    Connecting, Unreachable, Retry,
+    NoRuntimeDir, UnsafeServer, CannotStart, NoAnswer, WrongVersion, Refused,
+    BloodAccount,
+    Minimize, Maximize, Restore, Close,
+}
+
+/// The English and the German text. German is written as in Switzerland, without the sharp s.
+pub fn both(t: bridge.Text) -> (str, str) {
+    match t {
+        .Overview => ("Overview", "Übersicht"),
+        .Accounts => ("AI accounts", "KI-Zugänge"),
+        .Models => ("Models", "Modelle"),
+        .Apps => ("Apps", "Apps"),
+        .Connectors => ("Connectors & skills", "Connectors & Skills"),
+        .Settings => ("Settings", "Einstellungen"),
+        .ReadyNote => ("ready to use", "einsatzbereit"),
+        .ConnectedNote => ("connected now", "gerade verbunden"),
+        .RunningNote => ("running now", "laufen gerade"),
+        .NoAccounts => ("No AI accounts yet", "Noch keine KI-Zugänge"),
+        .NoModels => ("No models yet", "Noch keine Modelle"),
+        .NoApps => ("No apps yet", "Noch keine Apps"),
+        .NoConnectors => ("No connectors or skills yet", "Noch keine Connectors oder Skills"),
+        .Ready => ("Ready", "Bereit"),
+        .NotReady => ("Not ready", "Nicht bereit"),
+        .Running => ("Running", "Läuft"),
+        .Off => ("Off", "Aus"),
+        .Connected => ("Connected", "Verbunden"),
+        .On => ("On", "Ein"),
+        .ModelsHint => ("Deploy and set up models in BloodModels.", "Modelle richtest du in BloodModels ein."),
+        .Account => ("Account", "Konto"),
+        .AccountSub => ("Signed in with BloodApps", "Mit BloodApps angemeldet"),
+        .NotSignedIn => ("Not signed in", "Nicht angemeldet"),
+        .Appearance => ("Appearance", "Darstellung"),
+        .Theme => ("Theme", "Theme"),
+        .Mode => ("Light or dark", "Hell oder dunkel"),
+        .Language => ("Language", "Sprache"),
+        .System => ("System", "System"),
+        .Dark => ("Dark", "Dunkel"),
+        .Light => ("Light", "Hell"),
+        .German => ("Deutsch", "Deutsch"),
+        .English => ("English", "English"),
+        .Service => ("Background service", "Hintergrunddienst"),
+        .ServiceRunning => ("The background service is running.", "Der Hintergrunddienst läuft."),
+        .ServiceUnreachable => ("The background service cannot be reached.", "Der Hintergrunddienst ist nicht erreichbar."),
+        .ServiceConnecting => ("Looking for the background service…", "Der Hintergrunddienst wird gesucht…"),
+        .Connecting => ("Connecting to the background service…", "Verbindung zum Hintergrunddienst…"),
+        .Unreachable => ("No connection to the background service", "Keine Verbindung zum Hintergrunddienst"),
+        .Retry => ("Try again", "Erneut versuchen"),
+        .NoRuntimeDir => ("This session has no runtime folder (XDG_RUNTIME_DIR).", "Diese Sitzung hat keinen Laufzeitordner (XDG_RUNTIME_DIR)."),
+        .UnsafeServer => ("Another user could control the service's socket, so it is not used.", "Ein anderer Benutzer könnte den Socket des Dienstes steuern, darum wird er nicht benutzt."),
+        .CannotStart => ("The service program could not be started.", "Das Programm des Dienstes liess sich nicht starten."),
+        .NoAnswer => ("The service does not answer.", "Der Dienst antwortet nicht."),
+        .WrongVersion => ("The running service is another version. Stop it with “bloodbridge stop”, then try again.", "Der laufende Dienst hat eine andere Version. Beende ihn mit «bloodbridge stop» und versuche es erneut."),
+        .Refused => ("The service refused the request.", "Der Dienst hat die Anfrage abgelehnt."),
+        .BloodAccount => ("Blood account", "Blood-Konto"),
+        .Minimize => ("Minimize", "Minimieren"),
+        .Maximize => ("Maximize", "Maximieren"),
+        .Restore => ("Restore", "Wiederherstellen"),
+        .Close => ("Close", "Schliessen"),
+    }
+}
+
+/// The text in `lang`.
+pub fn tr(lang: bridge.Lang, t: bridge.Text) -> str {
+    let (en, de) = both(t)
+    match lang { .English => en, .German => de }
+}
+
+/// Whether the system speaks German: the first set one of `LC_ALL`, `LC_MESSAGES` and `LANG`
+/// starts with `de`.
+pub fn german_system(lc_all: Option<str>, lc_messages: Option<str>, lang: Option<str>) -> bool {
+    for value in [lc_all.clone(), lc_messages.clone(), lang.clone()] {
+        if value is .Some(v) && !v.is_empty() { return v.starts_with("de") }
+    }
+    false
+}
+
+/// The language of the window for what the user chose.
+pub fn language_of(chosen: protocol.Language, german_system: bool) -> bridge.Lang {
+    match chosen {
+        .English => .English,
+        .German => .German,
+        .System => if german_system { .German } else { .English },
+    }
+}
+
+/// The text for a failure of the service.
+pub fn error_text(e: client.ClientError, german: bool) -> str {
+    let lang: bridge.Lang = if german { .German } else { .English }
+    let which: bridge.Text = match e {
+        .NoRuntimeDir => .NoRuntimeDir,
+        .UnsafeServer => .UnsafeServer,
+        .CannotStart => .CannotStart,
+        .NoAnswer => .NoAnswer,
+        .WrongVersion { .. } => .WrongVersion,
+        .Refused { .. } => .Refused,
+    }
+    tr(lang, which)
+}

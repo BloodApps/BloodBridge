@@ -1,0 +1,144 @@
+/// Every call into `client`, the background service, and the places it is called from.
+namespace bridge
+
+/// What the window asks the worker to do.
+pub enum Ask {
+    /// Read the state now.
+    Refresh
+    /// Keep these settings.
+    Save { settings: protocol.Settings }
+}
+
+/// What the worker tells the window.
+pub enum Answer {
+    /// The state of the service. `saved` is set where it answers a `Ask.Save`.
+    State { state: protocol.State, saved: bool }
+    /// The service could not be reached. `saved` as above.
+    Failed { error: client.ClientError, saved: bool }
+    /// Whether the system asks for light windows.
+    SystemLight { light: bool }
+}
+
+priv const REFRESH_NS: u64 = 2_000_000_000
+
+/// The service program: `bloodbridged` next to this program. `.None` where the system does not say
+/// where this program is.
+pub fn service_program() -> Option<str> needs { std.sys.Fs } {
+    try {
+        let own = std.sys.Fs.read_link("/proc/self/exe")?
+        let folder = std.path.parent(own)?
+        .Some(std.path.join(folder, "bloodbridged"))
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.NotFound { .. } => .None
+    }
+}
+
+/// The folder of this program, or `.` where the system does not say.
+pub fn program_folder() -> str needs { std.sys.Fs } {
+    try {
+        let own = std.sys.Fs.read_link("/proc/self/exe")?
+        std.path.parent(own)?
+    } catch {
+        std.sys.IoError { .. } => ".",
+        std.NotFound { .. } => "."
+    }
+}
+
+/// `bloodbridge stop`.
+pub fn stop_service() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } {
+    try {
+        let ran = client.stop()?
+        say(if ran { "BloodBridge service stopped\n" } else { "BloodBridge service was not running\n" })
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("bloodbridge: ${error_text(e, false)}")
+            1
+        }
+    }
+}
+
+priv fn say(line: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(line)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+    }
+}
+
+/// Talks to the service off the UI thread: answers each `Ask`, and reads the state every two seconds.
+/// After a failure it waits for an `Ask`, so that a broken service is not started again and again.
+/// Returns when `asks` is closed, after the changes that still waited.
+///
+/// `env` is the environment of the program: the environment of the system itself cannot be read in a
+/// task, so the worker reads this copy.
+pub fn worker(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<bridge.Answer>, env: std.sys.EnvMap) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+    provide { SnapshotEnv(env) } { serve(asks, answers) }
+}
+
+priv layer SnapshotEnv(env: view std.sys.EnvMap): std.sys.Env {
+    fn var(name: str) -> Option<str> { env.get(name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> { env.get_bytes(name) }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { env.entries_bytes() }
+    fn arg(i: u64) -> Option<str> { .None }
+    fn arg0_bytes() -> Option<std.bytes.Bytes> { .None }
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "" }
+}
+
+priv fn serve(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<bridge.Answer>) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+    let program = service_program() ?? ""
+    let failed = false
+    let rounds: u64 = 0
+    let ask: Option<bridge.Ask> = .Some(.Refresh)
+    loop {
+        if !(ask is .None && failed) {
+            // The system setting is asked for first and then about every tenth second.
+            if rounds % 5 == 0 { let _ = answers.try_send(.SystemLight { light: system_light() }) }
+            rounds += 1
+            let (answer, ok) = ask_service(program, move ask)
+            failed = !ok
+            let _ = answers.try_send(move answer)
+        }
+        // Closed, the channel still hands out the changes that wait in it.
+        let got = asks.recv_timeout(REFRESH_NS)
+        if got.is_err() && asks.is_closed() { break }
+        ask = got.ok()
+    }
+}
+
+priv fn ask_service(program: str, move ask: Option<bridge.Ask>) -> (bridge.Answer, bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+    let saved = ask is .Some(.Save { .. })
+    try {
+        let state = match move ask {
+            .Some(.Save { settings }) => client.set_settings(program, settings)?,
+            .Some(.Refresh) | .None => client.state(program)?,
+        }
+        (bridge.Answer.State { state, saved }, true)
+    } catch {
+        error => (bridge.Answer.Failed { error, saved }, false)
+    }
+}
+
+/// Whether the system asks for light windows. Asks the desktop portal, then GNOME's settings; where
+/// neither answers, the window is dark.
+priv fn system_light() -> bool needs { std.sys.Process } {
+    // The portal answers 1 for dark, 2 for light and 0 for no preference.
+    if output_of("gdbus", ["call", "--session", "--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"]) is .Some(portal) && portal.contains("uint32 ") {
+        return portal.contains("uint32 2")
+    }
+    output_of("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"]) is .Some(gnome) && gnome.contains("light")
+}
+
+// What a program prints, or `.None` where it is missing or fails: the system then has no such setting.
+priv fn output_of(program: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 500_000_000)
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match move ran {
+        .Some(out) => .Some(out.stdout.clone()),
+        .None => .None,
+    }
+}

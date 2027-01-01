@@ -1,5 +1,146 @@
 namespace bridge
 
-test "the status line says that nothing is built yet" {
-    assert status() == "BloodBridge: nothing is built yet"
+// All texts, for the test that looks at each.
+priv fn all_texts() -> Vec<bridge.Text> {
+    [
+        .Overview, .Accounts, .Models, .Apps, .Connectors, .Settings,
+        .ReadyNote, .ConnectedNote, .RunningNote,
+        .NoAccounts, .NoModels, .NoApps, .NoConnectors,
+        .Ready, .NotReady, .Running, .Off, .Connected, .On,
+        .ModelsHint,
+        .Account, .AccountSub, .NotSignedIn, .Appearance, .Theme, .Mode, .Language, .System, .Dark, .Light, .German, .English,
+        .Service, .ServiceRunning, .ServiceUnreachable, .ServiceConnecting,
+        .Connecting, .Unreachable, .Retry,
+        .NoRuntimeDir, .UnsafeServer, .CannotStart, .NoAnswer, .WrongVersion, .Refused,
+        .BloodAccount,
+        .Minimize, .Maximize, .Restore, .Close,
+    ]
+}
+
+// The `ui` id of the place of `page` in the sidebar.
+priv fn nav_id(page: bridge.Page) -> ui.Id { root_id().child("frame").child("side").child("nav").child(nav_key(page)).child("action") }
+
+// The `ui` id of the button that tries the service again.
+priv fn retry_id() -> ui.Id { root_id().child("frame").child("main").child("body").child("across").child("page").child("failed").child("room").child("retry").child("action") }
+
+test "no text is empty, untranslated or written with a sharp s" {
+    // These are the same word in both languages.
+    let same: Vec<bridge.Text> = [.Apps, .Theme, .System, .German, .English]
+    for t in all_texts() {
+        let (en, de) = both(t)
+        assert !en.is_empty() && !de.is_empty()
+        assert !de.contains("ß")
+        let listed = same.contains(t)
+        assert (en == de) == listed
+    }
+}
+
+test "the system speaks German when the first set locale variable starts with de" {
+    assert german_system(.None, .None, .Some("de_CH.UTF-8"))
+    assert !german_system(.Some("en_US.UTF-8"), .None, .Some("de_DE.UTF-8"))
+    assert german_system(.Some(""), .Some("de_AT"), .Some("en_GB"))
+    assert !german_system(.None, .None, .None)
+}
+
+test "a chosen language wins over the one of the system" {
+    assert language_of(.System, true) == bridge.Lang.German
+    assert language_of(.System, false) == bridge.Lang.English
+    assert language_of(.English, true) == bridge.Lang.English
+    assert language_of(.German, false) == bridge.Lang.German
+}
+
+priv fn state_with(theme_id: str) -> protocol.State {
+    let settings = protocol.default_settings()
+    settings.theme = theme_id.clone()
+    protocol.State { account: .None, providers: [], models: [], apps: [], connectors: [], settings }
+}
+
+test "takes the state of the service and redraws only when it changed" {
+    let s = App {}
+    assert s.hear(.State { state: state_with("oxygen"), saved: false })
+    assert s.settings.theme == "oxygen"
+    assert !s.hear(.State { state: state_with("oxygen"), saved: false })
+    assert s.hear(.Failed { error: .NoAnswer, saved: false })
+    assert !s.hear(.Failed { error: .NoAnswer, saved: false })
+    assert s.hear(.State { state: state_with("oxygen"), saved: false })
+    assert s.error is .None
+}
+
+test "an older answer does not undo a change of the settings that is on its way" {
+    let s = App {}
+    let _ = s.hear(.State { state: state_with("vein"), saved: false })
+    s.settings.theme = "plasma"
+    s.saving = 1
+    let _ = s.hear(.State { state: state_with("vein"), saved: false })
+    assert s.settings.theme == "plasma"
+    let _ = s.hear(.State { state: state_with("plasma"), saved: true })
+    assert s.saving == 0 && s.settings.theme == "plasma"
+}
+
+test "the system setting counts only in the mode System" {
+    let s = App {}
+    assert s.hear(.SystemLight { light: true })
+    assert s.light()
+    s.settings.mode = .Dark
+    assert !s.light()
+    assert !s.hear(.SystemLight { light: false })
+}
+
+priv struct Shown {
+    w: ui.Scene<bridge.Msg>
+    sh: ui.FakeShell
+}
+
+priv fn open_window(mut s: bridge.App) -> Shown {
+    let c = Shown { w: ui.Scene.open<bridge.Msg>(1024, 800.0, 560.0), sh: ui.FakeShell {} }
+    c.turn(mut s)
+    c
+}
+
+priv fn Shown.turn(mut c: Shown, mut s: bridge.App) {
+    for _i in 0..4u64 {
+        c.w.invalidate()
+        let _ = c.w.step_with(s, mut c.sh, ui.OutlineText {}, draw)
+        if c.w.rect_of(theme_button_id()) is .Some(at) { s.menu_at = at }
+    }
+}
+
+priv fn Shown.send(mut c: Shown, mut s: bridge.App, move ev: ui.Input) {
+    c.w.input_with(mut s, ev, draw, update)
+    c.turn(mut s)
+}
+
+test "the keyboard goes to every page of the sidebar, and a screen reader hears its name" {
+    let s = App { still: true }
+    let c = open_window(mut s)
+    for page in pages() {
+        c.send(mut s, .Focus { id: nav_id(page) })
+        c.send(mut s, .Key { key: .Enter })
+        assert s.page == page
+        assert c.w.a11y.speak(nav_id(page)).contains(tr(.English, page_title(page)))
+    }
+}
+
+test "the theme is chosen with the keyboard, and the service is told" {
+    let s = App { page: .Settings, still: true }
+    let _ = s.hear(.State { state: state_with("vein"), saved: false })
+    let c = open_window(mut s)
+    c.send(mut s, .Focus { id: theme_button_id() })
+    c.send(mut s, .Key { key: .Enter })
+    assert s.menu
+    c.send(mut s, .Key { key: .Down })
+    c.send(mut s, .Key { key: .Enter })
+    assert !s.menu
+    assert s.settings.theme == theme.all()[1].id
+    assert s.saving == 1 && s.asks.len() == 1
+    assert c.w.focused() == theme_button_id()
+}
+
+test "the button of a failure asks the service again" {
+    let s = App { still: true }
+    let _ = s.hear(.Failed { error: .NoAnswer, saved: false })
+    let c = open_window(mut s)
+    c.send(mut s, .Focus { id: retry_id() })
+    c.send(mut s, .Key { key: .Enter })
+    assert s.error is .None && s.asks.len() == 1
 }

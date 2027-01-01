@@ -1,0 +1,192 @@
+/// The parts the pages are made of. BloodTheme has no such controls yet (card, list row, badge,
+/// button, sidebar with own signs), so they are composed from `ui` here.
+namespace bridge
+
+/// The face slots of the theme fonts, as `load_fonts` fills them.
+pub const TEXT_FACE: u8 = 16u8
+/// The slot of labels and titles.
+pub const STRONG_FACE: u8 = 17u8
+/// The slot of the monospace font.
+pub const CODE_FACE: u8 = 18u8
+
+/// A theme colour as a colour of `ui`.
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// The font of `face` in `size` points.
+pub fn font(face: u8, size: u32) -> ui.Font {
+    let points = size.to_f32()
+    ui.Font { face, explicit_face: face != 0, size_pt: points, line_height: points * 1.35 }
+}
+
+/// A line or paragraph of text in one colour.
+pub fn write<Msg>(mut v: ui.View<Msg>, key: str, text: str, f: ui.Font, colour: u32) {
+    v.text(key, text, v.style(ui.Style { font: f, color: .Some(ink(colour)) }))
+}
+
+/// How wide `text` is drawn, rounded up.
+pub fn wide<Msg>(mut v: ui.View<Msg>, text: str, f: ui.Font) -> f32 { std.f32.ceil(v.measure_text(text, f)) + 1.0 }
+
+/// A line across, `width` points wide.
+pub fn rule<Msg>(mut v: ui.View<Msg>, key: str, width: f32, look: controls.Look) {
+    let style = v.style(ui.Style { bg: .Some(ink(look.p.line)), pad: ui.Insets.zero() })
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(look.d.line_width.to_f32()), style }) { mut v => v.decorative() }
+}
+
+/// How wide the content of a card of `width` points is: the frame takes a line on each side.
+pub fn card_inside(width: f32, look: controls.Look) -> f32 { width - look.d.line_width.to_f32() * 2.0 }
+
+/// The box of a card, a surface `width` points wide with a frame.
+pub fn card_box<Msg>(mut v: ui.View<Msg>, width: f32, look: controls.Look) -> ui.Box {
+    let line = look.d.line_width.to_f32()
+    let style = v.style(ui.Style {
+        bg: .Some(ink(look.p.panel))
+        border: .Some(ink(look.p.line))
+        border_w: line
+        radius: look.d.corners.large.to_f32()
+        clip_children: true
+    })
+    ui.Box { w: .Fixed(width), h: .Hug, style, pad: ui.Insets.all(line) }
+}
+
+/// The word above a card.
+pub fn caption<Msg>(mut v: ui.View<Msg>, key: str, text: str, look: controls.Look) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        write(mut v, "text", text, font(look.text, look.d.text_size.small), look.p.quiet)
+        v.describe_heading()
+    }
+}
+
+/// The card of a list that has nothing in it yet.
+pub fn empty_card<Msg>(mut v: ui.View<Msg>, key: str, text: str, width: f32, look: controls.Look) {
+    let place = card_box(mut v, width, look)
+    v.col(key, place) { mut v =>
+        v.col("room", ui.Box { w: .Fixed(card_inside(width, look)), h: .Hug, pad: ui.Insets.all(ROW_EDGE) }) { mut v =>
+            write(mut v, "text", text, font(look.text, look.d.text_size.body), look.p.quiet)
+        }
+    }
+}
+
+/// The signs of the sidebar and the lists.
+@derive(Copy, Eq, Show)
+pub enum Sign { Home, Key, Drop, Apps, Plug, Gear }
+
+/// Draws `which` into a square of `size` points. A picture only.
+pub fn sign<Msg>(mut v: ui.View<Msg>, key: str, which: bridge.Sign, size: f32, colour: ui.Color) {
+    let z = size / 16.0
+    let pen = ui.canvas.StrokeStyle { width: 1.4 * z, ink: colour }
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _t =>
+        match which {
+            .Home => {
+                strokes(mut c, z, [(2.5, 7.5), (8.0, 2.8), (13.5, 7.5)], pen)
+                strokes(mut c, z, [(3.5, 6.8), (3.5, 13.2), (12.5, 13.2), (12.5, 6.8)], pen)
+            }
+            .Key => {
+                c.arc(ui.canvas.Pt.new(5.5 * z, 10.5 * z), 3.0 * z, 0.0, 6.2832, pen)
+                strokes(mut c, z, [(7.7, 8.3), (13.5, 2.5)], pen)
+                strokes(mut c, z, [(11.0, 5.0), (13.0, 7.0)], pen)
+            }
+            .Drop => {
+                strokes(mut c, z, [(4.5, 7.8), (8.0, 2.2), (11.5, 7.8)], pen)
+                c.arc(ui.canvas.Pt.new(8.0 * z, 10.0 * z), 4.1 * z, -0.55, 3.69, pen)
+            }
+            .Apps => for (x, y) in [(2.8f32, 2.8f32), (9.2, 2.8), (2.8, 9.2), (9.2, 9.2)] {
+                strokes(mut c, z, [(x, y), (x + 4.0, y), (x + 4.0, y + 4.0), (x, y + 4.0), (x, y)], pen)
+            },
+            .Plug => {
+                strokes(mut c, z, [(5.8, 1.8), (5.8, 4.8)], pen)
+                strokes(mut c, z, [(10.2, 1.8), (10.2, 4.8)], pen)
+                strokes(mut c, z, [(4.0, 4.8), (12.0, 4.8), (12.0, 8.0), (10.0, 10.5), (6.0, 10.5), (4.0, 8.0), (4.0, 4.8)], pen)
+                strokes(mut c, z, [(8.0, 10.5), (8.0, 14.2)], pen)
+            }
+            .Gear => {
+                c.arc(ui.canvas.Pt.new(8.0 * z, 8.0 * z), 3.2 * z, 0.0, 6.2832, pen)
+                for (x, y) in [(1.0f32, 0.0f32), (0.7, 0.7), (0.0, 1.0), (-0.7, 0.7), (-1.0, 0.0), (-0.7, -0.7), (0.0, -1.0), (0.7, -0.7)] {
+                    strokes(mut c, z, [(8.0 + x * 4.2, 8.0 + y * 4.2), (8.0 + x * 6.4, 8.0 + y * 6.4)], pen)
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn strokes(mut c: ui.canvas.Ctx, z: f32, points: Vec<(f32, f32)>, pen: ui.canvas.StrokeStyle) {
+    for i in 1..points.len() {
+        let ((x0, y0), (x1, y1)) = (points[i - 1], points[i])
+        c.line(ui.canvas.Pt.new(x0 * z, y0 * z), ui.canvas.Pt.new(x1 * z, y1 * z), pen)
+    }
+}
+
+/// The space around the content of a row.
+pub const ROW_EDGE: f32 = 18.0
+priv const TILE: f32 = 34.0
+priv const ROW_GAP: f32 = 14.0
+
+/// What stands at the end of a row: a state, as a dot and a word.
+pub struct Badge {
+    pub text: str
+    /// A filled dot in the colour of success, else a quiet ring.
+    pub good: bool
+}
+
+/// One line of a list: a sign in a tile, a name, a quieter line below it and a state.
+pub fn row<Msg>(mut v: ui.View<Msg>, ix: u64, which: bridge.Sign, name: str, sub: str, badge: bridge.Badge, width: f32, look: controls.Look) {
+    let p = look.p
+    let small = font(look.text, look.d.text_size.small)
+    let strong = font(look.strong, look.d.text_size.body)
+    v.col_ix(ix, ui.Box { w: .Fixed(width), h: .Hug }) { mut v =>
+        if ix > 0 { rule(mut v, "rule", width, look) }
+        v.row("line", ui.Box { w: .Fixed(width), h: .Hug, min_h: 64.0, gap: ROW_GAP, align: .Center, pad: ui.Insets.xy(ROW_EDGE, 12.0) }) { mut v =>
+            let tile = v.style(ui.Style { bg: .Some(ink(p.raised)), radius: look.d.corners.medium.to_f32() })
+            v.col("tile", ui.Box { w: .Fixed(TILE), h: .Fixed(TILE), style: tile, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                sign(mut v, "sign", which, 18.0, ink(p.accent_text))
+            }
+            let label = wide(mut v, badge.text, small)
+            let badge_wide = label + 34.0
+            let room = std.f32.max(width - ROW_EDGE * 2.0 - TILE - ROW_GAP * 2.0 - badge_wide, 40.0)
+            v.col("words", ui.Box { w: .Fixed(room), h: .Hug }) { mut v =>
+                write(mut v, "name", name, strong, p.text)
+                if !sub.is_empty() { write(mut v, "sub", sub, small, p.quiet) }
+            }
+            let pill = v.style(ui.Style { bg: .Some(ink(p.raised)), radius: std.f32.min(look.d.corners.round.to_f32(), 13.0) })
+            v.row("badge", ui.Box { w: .Fixed(badge_wide), h: .Fixed(26.0), gap: 7.0, align: .Center, justify: .Center, style: pill }) { mut v =>
+                let dot = v.style(ui.Style {
+                    bg: .Some(if badge.good { ink(p.ok) } else { ui.Color.clear() })
+                    border: .Some(ink(if badge.good { p.ok } else { p.quiet }))
+                    border_w: 1.5
+                    radius: 4.0
+                })
+                v.col("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot }) { mut v => v.decorative() }
+                write(mut v, "text", badge.text, small, p.text)
+            }
+        }
+    }
+}
+
+/// A button with a word. `primary` fills it with the accent.
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, text: str, primary: bool, look: controls.Look, move msg: Msg) {
+    let p = look.p
+    let f = font(look.strong, look.d.text_size.body)
+    let width = wide(mut v, text, f) + 36.0
+    let high = look.d.control_height.to_f32()
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(high) }) { mut v =>
+        let fill = ink(if primary { p.accent } else { p.raised })
+        let style = v.style(ui.Style {
+            bg: .Some(fill)
+            hover_bg: .Some(fill.mix_srgb(ink(if primary { p.on_accent } else { p.text }), 0.08))
+            pressed_bg: .Some(fill.mix_srgb(ink(if primary { p.on_accent } else { p.text }), 0.14))
+            border: .Some(ui.Color.clear())
+            pressed_border: .Some(ink(p.text))
+            border_w: look.d.line_width.to_f32()
+            radius: std.f32.min(look.d.corners.round.to_f32(), high / 2.0)
+            pad: ui.Insets.zero()
+            focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", "", .Fill, .Fill, style, move msg)
+        v.describe_label(text)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            write(mut v, "text", text, f, if primary { p.on_accent } else { p.text })
+        }
+    }
+}
