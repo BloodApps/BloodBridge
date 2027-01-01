@@ -28,4 +28,4 @@ Everything it is planned for:
 
 ## More
 
-[Contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md), [MIT license](LICENSE).
+[Plugins for Blood apps](plugins/README.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md), [MIT license](LICENSE).

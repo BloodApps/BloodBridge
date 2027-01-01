@@ -1,0 +1,7 @@
+Package {
+    name: "plugins"
+    // Reads the files of a plugin folder.
+    caps: [.Fs]
+    // The tests need a temporary folder.
+    test_caps: [.Env]
+}

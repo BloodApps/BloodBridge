@@ -1,0 +1,63 @@
+namespace plugins
+
+/// Returns `text` without characters that could fake or hide something on screen, cut
+/// between two characters so that it has at most `max_bytes`. With `one_line`, a tab or a
+/// line feed becomes a space.
+priv fn clean(text: str, one_line: bool, max_bytes: u64) -> str {
+    let out = ""
+    for c in text.chars() {
+        let shown: u32 = if one_line && (c == 10 || c == 9) { 32 } else { c }
+        if is_hidden(shown) { continue }
+        let before = out.len()
+        out.push_scalar(shown)
+        if out.len() > max_bytes {
+            return out[0..before].clone()
+        }
+    }
+    out
+}
+
+/// Control characters except tab and line feed, the marks that change the writing direction
+/// or break the line, and format characters that show nothing. The zero-width joiners stay.
+priv fn is_hidden(c: u32) -> bool {
+    if c == 9 || c == 10 { return false }
+    c < 32 || (c >= 127 && c < 160) || c == 0xAD || c == 0x61C || c == 0x180E || c == 0x200B || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206F) || c == 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB) || (c >= 0xE0000 && c <= 0xE007F)
+}
+
+/// Whether at least one character of `text` can be seen.
+priv fn has_visible(text: str) -> bool {
+    for c in text.chars() {
+        if is_visible(c) { return true }
+    }
+    false
+}
+
+/// Not a space, and not a character that takes no room, such as a joiner, a variation
+/// selector or a combining mark. The Hangul fillers and the blank Braille pattern take room
+/// but show nothing.
+priv fn is_visible(c: u32) -> bool {
+    if is_hidden(c) || c == 0x115F || c == 0x1160 || c == 0x2800 || c == 0x3164 || c == 0xFFA0 { return false }
+    let shown = std.text.Char(c)
+    !std.text.is_whitespace(shown) && std.text.char_width(shown) > 0
+}
+
+/// Whether `text` is one line that shows something, fits `max_bytes` and needs no cleaning.
+priv fn is_plain_line(text: str, max_bytes: u64) -> bool {
+    has_visible(text) && text == clean(text, true, max_bytes)
+}
+
+/// Whether `text` is a name: `a`-`z`, `0`-`9` and `_`, starting with a letter, 1 to 40 bytes.
+priv fn is_name(text: str) -> bool {
+    if text.is_empty() || text.len() > 40 || !std.text.is_ascii_lower(text.byte(0)) { return false }
+    std.text.skip_bytes(text, 0, { b => std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '_' }) == text.len()
+}
+
+/// Whether `text` is `MAJOR.MINOR.PATCH`, each 1 to 9 digits.
+priv fn is_version(text: str) -> bool {
+    let parts = text.split(".")
+    if parts.len() != 3 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 9 || std.text.skip_bytes(p, 0, { b => std.text.is_ascii_digit(b) }) != p.len() { return false }
+    }
+    true
+}

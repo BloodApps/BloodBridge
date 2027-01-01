@@ -1,5 +1,5 @@
 Workspace {
-    members: ["bridge", "protocol", "service", "client", "tests/servicectl"]
+    members: ["bridge", "protocol", "service", "client", "tests/servicectl", "plugins"]
     // Pins the compiler version. setup.sh reads this line, too.
     toolchain: "0.0.26"
 }

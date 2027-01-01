@@ -1,0 +1,160 @@
+namespace plugins
+
+/// What a plugin declares in its `manifest.json`, format 1.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct Manifest {
+    /// The version of the manifest format, always 1.
+    pub format: u64
+    /// The name that identifies the plugin.
+    pub id: str
+    /// The name to show to the user, one line.
+    pub name: str
+    /// `MAJOR.MINOR.PATCH`, digits only.
+    pub version: str
+    /// What the plugin adds and wants, for each app it works in.
+    pub apps: Vec<AppPart>
+}
+
+/// The part of a manifest for one app.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct AppPart {
+    /// The name of the app.
+    pub app: str
+    /// The app functions and hooks (`before_`, `after_`) the plugin wants to use.
+    pub rights: Vec<str>
+    /// The entries the plugin adds to the app's menu.
+    pub menu: Vec<MenuEntry> = []
+}
+
+/// A menu entry that a plugin adds.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct MenuEntry {
+    /// The name of the entry, unique in its app.
+    pub id: str
+    /// The text to show in the menu, one line.
+    pub title: str
+}
+
+/// Reads only the format, so that a newer format gets its own error.
+@derive(Copy, std.Json)
+priv struct FormatOnly { format: u64 }
+
+/// Why a plugin folder was refused.
+@derive(Eq, Show)
+pub enum LoadError {
+    /// The folder is missing, is a link, or is not a folder.
+    NotAFolder
+    /// `file` is missing, is a link, is not a regular file, is too large, or cannot be read.
+    BadFile { file: str }
+    /// The manifest breaks a rule at the key `field`, which is empty if the text is not the
+    /// expected JSON at all.
+    BadManifest { field: str }
+    /// The manifest is written in a format this package does not know.
+    UnknownFormat { format: u64 }
+}
+
+/// A plugin whose files were read and checked.
+pub struct Plugin {
+    priv manifest: Manifest
+    priv digest: str
+    priv script: Vec<u8>
+}
+
+/// The checked manifest.
+pub fn Plugin.manifest(p: Plugin) -> view Manifest { p.manifest }
+
+/// A hash over both files, 64 hex digits. It changes when either file changes.
+pub fn Plugin.digest(p: Plugin) -> str { p.digest.clone() }
+
+/// The part of the manifest for `app`, or `.None` if the plugin does not name that app.
+pub fn Plugin.part(p: Plugin, app: str) -> Option<view AppPart> {
+    for i in 0..p.manifest.apps.len() {
+        if p.manifest.apps[i].app == app { return .Some(p.manifest.apps[i]) }
+    }
+    .None
+}
+
+/// Reads the plugin in the folder `path`: `manifest.json` (at most 16 KiB) and `main.lua`
+/// (at most 256 KiB). Neither the folder nor the two files may be links. The folders above
+/// `path` are not checked.
+pub fn load(path: str) -> Plugin needs { std.sys.Fs } fails { LoadError } {
+    // Without this, a trailing slash would follow a link.
+    let folder = std.path.normalize(path)
+    let stat = try { std.sys.Fs.lstat(folder)? } catch { std.sys.IoError { .. } => { fail LoadError.NotAFolder } }
+    if !(stat.kind is .Dir) { fail LoadError.NotAFolder }
+    let manifest = read_file(folder, "manifest.json", 16_384)?
+    let script = read_file(folder, "main.lua", 262_144)?
+    Plugin.from_bytes(manifest.view_of(), move script)?
+}
+
+priv fn read_file(folder: str, file: str, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { LoadError } {
+    try { std.sys.Fs.read_regular_bounded_nofollow(std.path.join(folder, file), max_bytes)? } catch {
+        std.sys.IoError { .. } => { fail LoadError.BadFile { file: file.clone() } }
+    }
+}
+
+/// Checks the bytes of a manifest and a script that were read before. The size limits of
+/// [[plugins.load]] are not applied here.
+pub fn Plugin.from_bytes(manifest: [u8], move script: std.bytes.Bytes) -> Plugin fails { LoadError } {
+    let parsed = parse_manifest(manifest)?
+    Plugin { manifest: move parsed, digest: digest_of(manifest, script.view_of()), script: std.bytes.Bytes.into_vec(move script) }
+}
+
+/// The manifest's length comes first, so that no byte can move from one file to the other
+/// without changing the hash.
+priv fn digest_of(manifest: [u8], script: [u8]) -> str {
+    let h = std.hash.Blake3.new()
+    let head = std.bytes.Bytes.new()
+    head.push_u64_le(manifest.len())
+    h.update(head.view_of())
+    h.update(manifest)
+    h.update(script)
+    std.enc.hex_32(h.finish())
+}
+
+priv fn parse_manifest(bytes: [u8]) -> Manifest fails { LoadError } {
+    let text = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => { fail LoadError.BadManifest { field: "" } } }
+    let m: Manifest = try {
+        let head = std.json.decode<FormatOnly>(text)?
+        if head.format != 1 { fail LoadError.UnknownFormat { format: head.format } }
+        std.json.decode<Manifest>(text)?
+    } catch {
+        // The plugin chooses its keys, so the name of one is cleaned like any of its texts.
+        std.json.Bad { field, .. } => { fail LoadError.BadManifest { field: clean(field ?? "", true, 80) } },
+        LoadError.UnknownFormat { format } => { fail LoadError.UnknownFormat { format } },
+        _ => ?
+    }
+    check_rules(m)?
+    m
+}
+
+priv fn check_rules(m: Manifest) fails { LoadError } {
+    check(is_name(m.id), "id")?
+    check(is_plain_line(m.name, 80), "name")?
+    check(is_version(m.version), "version")?
+    check(!m.apps.is_empty(), "apps")?
+    for i in 0..m.apps.len() {
+        check(is_name(m.apps[i].app), "app")?
+        for j in 0..i { check(m.apps[j].app != m.apps[i].app, "app")? }
+        check_names(m.apps[i].rights, "rights")?
+        let ids = m.apps[i].menu.map { e => e.id.clone() }
+        check_names(ids, "menu")?
+        for e in m.apps[i].menu { check(is_plain_line(e.title, 80), "title")? }
+    }
+}
+
+priv fn check(ok: bool, field: str) fails { LoadError } {
+    if !ok { fail LoadError.BadManifest { field: field.clone() } }
+}
+
+/// At most 20 names, all different.
+priv fn check_names(names: [str], field: str) fails { LoadError } {
+    check(names.len() <= 20, field)?
+    for i in 0..names.len() {
+        check(is_name(names[i]), field)?
+        for j in 0..i { check(names[j] != names[i], field)? }
+    }
+}
