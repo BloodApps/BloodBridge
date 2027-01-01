@@ -117,6 +117,9 @@ test "broken manifests name the field" {
         broken(base_with("Word count", "a\\nb"), "name"),
         broken(base_with("Word count", "  "), "name"),
         broken(base_with("Word count", "a".repeat(81)), "name"),
+        broken(base_with("Word count", "\u{200b}"), "name"),
+        broken(base_with("Word count", "\u{3164}"), "name"),
+        broken(base_with("Word count", "a\u{e0041}"), "name"),
         broken("{\"format\":1,\"id\":\"a\",\"name\":\"A\",\"version\":\"1.0.0\",\"apps\":[]}", "apps"),
         broken(base_with("\"app\":\"song\"", "\"app\":\"a.b\""), "app"),
         broken(base_with("\"apps\":[", "\"apps\":[$part,"), "app"),
@@ -127,6 +130,8 @@ test "broken manifests name the field" {
         broken(base_with("\"menu\":[", "\"menu\":[{\"id\":\"count\",\"title\":\"T\"},"), "menu"),
         broken(base_with("{\"id\":\"count\",\"title\":\"Count\"}", many_entries(21)), "menu"),
         broken(base_with("\"Count\"", "\"\""), "title"),
+        broken(base_with("\"Count\"", "\"\u{2800}\""), "title"),
+        broken(base_with("\"Count\"", "\"\u{a0}\u{200d}\""), "title"),
         broken(base_with("\"Count\"", "\"a\\tb\""), "title"),
         broken(base_with("\"Count\"", "\"${"a".repeat(81)}\""), "title"),
     ]

@@ -33,7 +33,7 @@ Other files in the folder are ignored.
 }
 ```
 
-A **name** is `a`-`z`, `0`-`9` and `_`, starts with a letter and has 1 to 40 bytes. A **line** is 1 to 80 bytes of text that is not blank and has no line break, tab, control character or mark that changes the writing direction.
+A **name** is `a`-`z`, `0`-`9` and `_`, starts with a letter and has 1 to 40 bytes. A **line** is 1 to 80 bytes of text that shows at least one character and has no line break, tab, control character, mark that changes the writing direction or format character that shows nothing, such as a zero-width space. Spaces, joiners, fillers, variation selectors and combining marks alone show nothing.
 
 | Key | Rule |
 |---|---|

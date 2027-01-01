@@ -17,16 +17,33 @@ priv fn clean(text: str, one_line: bool, max_bytes: u64) -> str {
     out
 }
 
-/// Control characters except tab and line feed, and the marks that change the writing
-/// direction or break the line.
+/// Control characters except tab and line feed, the marks that change the writing direction
+/// or break the line, and format characters that show nothing. The zero-width joiners stay.
 priv fn is_hidden(c: u32) -> bool {
     if c == 9 || c == 10 { return false }
-    c < 32 || (c >= 127 && c < 160) || c == 0x61C || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF
+    c < 32 || (c >= 127 && c < 160) || c == 0xAD || c == 0x61C || c == 0x180E || c == 0x200B || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206F) || c == 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB) || (c >= 0xE0000 && c <= 0xE007F)
 }
 
-/// Whether `text` is one line that is not blank, fits `max_bytes` and needs no cleaning.
+/// Whether at least one character of `text` can be seen.
+priv fn has_visible(text: str) -> bool {
+    for c in text.chars() {
+        if is_visible(c) { return true }
+    }
+    false
+}
+
+/// Not a space, and not a character that takes no room, such as a joiner, a variation
+/// selector or a combining mark. The Hangul fillers and the blank Braille pattern take room
+/// but show nothing.
+priv fn is_visible(c: u32) -> bool {
+    if is_hidden(c) || c == 0x115F || c == 0x1160 || c == 0x2800 || c == 0x3164 || c == 0xFFA0 { return false }
+    let shown = std.text.Char(c)
+    !std.text.is_whitespace(shown) && std.text.char_width(shown) > 0
+}
+
+/// Whether `text` is one line that shows something, fits `max_bytes` and needs no cleaning.
 priv fn is_plain_line(text: str, max_bytes: u64) -> bool {
-    !text.trim().is_empty() && text == clean(text, true, max_bytes)
+    has_visible(text) && text == clean(text, true, max_bytes)
 }
 
 /// Whether `text` is a name: `a`-`z`, `0`-`9` and `_`, starting with a letter, 1 to 40 bytes.

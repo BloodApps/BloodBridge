@@ -37,3 +37,18 @@ test "a plain line is short, not blank and already clean" {
     }
     assert !is_plain_line("abc", 2)
 }
+
+test "clean drops characters that show nothing" {
+    assert clean("a\u{ad}\u{180e}\u{200b}\u{2060}\u{2064}\u{206a}\u{206f}\u{fff9}\u{fffb}\u{e0000}\u{e0001}\u{e007f}b", true, 99) == "ab"
+}
+
+test "a plain line shows at least one character" {
+    // Spaces, joiners, fillers, variation selectors and marks with nothing to sit on.
+    for text in ["\u{a0}", "\u{2000}\u{200a}", "\u{3000}", "\u{202f}", "\u{200c}\u{200d}", "\u{115f}", "\u{1160}", "\u{2800}", "\u{3164}", "\u{ffa0}", "\u{fe0f}", "\u{e0100}", "\u{34f}", "\u{301}", "\u{64b}", " \u{3164}\u{301} "] {
+        assert !is_plain_line(text, 80)
+    }
+    // Joiners, selectors and marks stay where they belong to something.
+    for text in ["\u{1f469}\u{200d}\u{1f4bb}", "می\u{200c}خواهم", "e\u{301}", "\u{2764}\u{fe0f}", "a\u{3000}", "中"] {
+        assert is_plain_line(text, 80)
+    }
+}
