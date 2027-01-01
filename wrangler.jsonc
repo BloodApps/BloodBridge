@@ -1,0 +1,9 @@
+// The website of BloodBridge: static files built by site/build.sh. See web/README.md of BloodTheme.
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "bloodbridge",
+  "compatibility_date": "2026-12-17",
+  "assets": { "directory": "./_site", "not_found_handling": "404-page" },
+  "previews": {},
+  "routes": [{ "pattern": "bloodbridge.bloodapps.org", "custom_domain": true }]
+}

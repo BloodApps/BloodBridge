@@ -8,5 +8,6 @@ All notable changes to BloodBridge are listed here. The format follows [Keep a C
 
 - A window, `bloodbridge`, with pages for the overview, AI accounts, models, apps, connectors and settings, in English and German, dark and light, with the themes of BloodTheme ([more](docs/window.md)). `bloodbridge stop` ends the background service.
 - A background service, `bloodbridged`: one per user, started when a program first needs it. It answers over a local socket that only your user can open, and keeps the settings ([how it works](docs/service.md)).
+- A website in English and German that shows what BloodBridge is planned to do. It is not published yet.
 
 [Unreleased]: https://github.com/BloodApps/BloodBridge/commits/main
