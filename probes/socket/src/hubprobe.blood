@@ -1,0 +1,76 @@
+namespace hubprobe
+
+/// Largest payload of one message in bytes.
+pub const MAX_PAYLOAD: u64 = 4096
+
+/// Bytes of the length prefix that starts every message.
+pub const HEADER: u64 = 4
+
+/// A message that breaks the framing rules.
+@derive(Copy)
+pub enum FrameError {
+    /// The announced or given payload is longer than `MAX_PAYLOAD`; `len` is its length.
+    TooLong { len: u64 },
+    /// The peer closed the connection before the message was complete.
+    Closed,
+}
+
+/// Builds one message: the payload length as four big-endian bytes, then the payload.
+///
+/// Fails `TooLong` above `MAX_PAYLOAD`.
+pub fn encode(payload: [u8]) -> std.bytes.Bytes fails { FrameError } {
+    let n = payload.len()
+    if n > MAX_PAYLOAD { fail .TooLong { len: n } }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(n.to_u32())
+    out.push_bytes(payload)
+    out
+}
+
+/// Reads the payload length from the first `HEADER` bytes of `head`.
+///
+/// Fails `TooLong` above `MAX_PAYLOAD`, before any payload is read or stored.
+pub fn payload_len(head: [u8]) -> u64 fails { FrameError } requires head.len() >= 4 {
+    let n: u64 = 0
+    for i in 0u64..HEADER { n = n * 256 + head[i].to_u64() }
+    if n > MAX_PAYLOAD { fail .TooLong { len: n } }
+    n
+}
+
+/// Receives one message from `fd` and returns its payload.
+///
+/// Blocks until the message is complete and has no time limit of its own: wrap the call in
+/// `with_timeout`. Bytes that follow the message are dropped, so a connection carries one
+/// message in each direction.
+pub fn recv_frame(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { FrameError, std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    fill(fd, mut got, HEADER)?
+    let n = payload_len(got.view_of())?
+    fill(fd, mut got, HEADER + n)?
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(got.view_of()[HEADER..HEADER + n])
+    payload
+}
+
+fn fill(fd: std.os.Fd, mut got: std.bytes.Bytes, want: u64) needs { std.sys.Net } fails { FrameError, std.sys.IoError } {
+    while got.len() < want {
+        let n = std.sys.Net.recv_upto(fd, mut got, want - got.len())?
+        if n == 0 { fail .Closed }
+    }
+}
+
+/// The folder of the probe below `runtime_dir`.
+pub fn socket_dir(runtime_dir: str) -> str { "$runtime_dir/bloodbridge-probe" }
+
+/// The path of the hub socket below `runtime_dir`. Linux allows at most 107 bytes.
+pub fn socket_path(runtime_dir: str) -> str { "$runtime_dir/bloodbridge-probe/hub.sock" }
+
+/// The effective user id of this process.
+///
+/// `std` has no `geteuid`, so this asks the kernel who is at the other end of a socket pair.
+pub fn own_uid() -> u32 needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let (a, b) = std.sys.Unix.pair()?
+    defer std.sys.Net.close_quiet(move a)
+    defer std.sys.Net.close_quiet(move b)
+    std.os.UnixPeer.uid(std.sys.Unix.peer(a)?)
+}

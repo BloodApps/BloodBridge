@@ -1,0 +1,6 @@
+Package {
+    name: "hubprobe"
+    entry: "hubprobe.server.main"
+    toolchain: "0.0.26"
+    caps: [.Fs, .Net, .Env, .Stdio, .Process, .Scheduler]
+}
