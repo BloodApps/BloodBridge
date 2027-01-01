@@ -1,0 +1,5 @@
+Package {
+    name: "protocol"
+    // Only data and how it is written and read.
+    caps: []
+}
