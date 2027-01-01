@@ -1,0 +1,135 @@
+/// A tool for `tests/service.sh` only, not part of the app: it calls `client` from the shell,
+/// sends hand-written messages and pretends to be a service of another version.
+namespace servicectl
+
+priv const USAGE: str = "usage: servicectl state PROGRAM | set PROGRAM THEME System|English|German System|Dark|Light | stop | raw TEXT | oversize | silent | pretend VERSION"
+
+priv fn print(line: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("servicectl: cannot write"),
+    }
+}
+
+// Calls `client` and prints the state as JSON or the error.
+priv fn call(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        if args[0] == "stop" {
+            print(if client.stop()? { "stopped" } else { "not running" })
+        } else if args[0] == "state" {
+            print(std.json.encode(client.state(args[1])?))
+        } else {
+            let language: protocol.Language = match args[3] {
+                "English" => .English,
+                "German" => .German,
+                _ => .System,
+            }
+            let mode: protocol.Mode = match args[4] {
+                "Dark" => .Dark,
+                "Light" => .Light,
+                _ => .System,
+            }
+            let settings = protocol.Settings { theme: args[2].clone(), language, mode }
+            print(std.json.encode(client.set_settings(args[1], settings)?))
+        }
+        0u8
+    } catch {
+        client.ClientError.NoRuntimeDir => { std.sys.Stdio.eprintln("error: NoRuntimeDir"); 1u8 },
+        client.ClientError.UnsafeServer => { std.sys.Stdio.eprintln("error: UnsafeServer"); 1u8 },
+        client.ClientError.CannotStart => { std.sys.Stdio.eprintln("error: CannotStart"); 1u8 },
+        client.ClientError.NoAnswer => { std.sys.Stdio.eprintln("error: NoAnswer"); 1u8 },
+        client.ClientError.WrongVersion { service } => { std.sys.Stdio.eprintln("error: WrongVersion $service"); 1u8 },
+        client.ClientError.Refused { reason } => { std.sys.Stdio.eprintln("error: Refused $reason"); 1u8 },
+    }
+}
+
+priv fn socket() -> str needs { std.sys.Env } {
+    protocol.socket_path(std.sys.Env.var("XDG_RUNTIME_DIR") ?? "")
+}
+
+// Sends `text` as it is, or misbehaves, and prints what comes back.
+priv fn raw(how: str, text: str) -> u8 needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } {
+    let path = socket()
+    try {
+        let reply = with_timeout(std.time.millis(10000)) { talk(path, how, text)? }
+        print(reply)
+        0u8
+    } catch {
+        protocol.FrameError.Closed => { print("closed"); 0u8 },
+        protocol.FrameError.TooLong { .. } => { print("too long"); 1u8 },
+        std.sys.IoError { .. } => { print("system error"); 1u8 },
+        std.Malformed { .. } => { print("not text"); 1u8 },
+        std.tasks.Timeout => { print("timeout"); 1u8 },
+    }
+}
+
+priv fn talk(path: str, how: str, text: str) -> str needs { std.sys.Unix, std.sys.Net } fails { protocol.FrameError, std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Unix.connect(path)?
+    defer std.sys.Net.close_quiet(move fd)
+    if how == "raw" {
+        protocol.send_frame(fd, text)?
+    } else {
+        // Announce too much, or send half a length prefix and wait.
+        let head = std.bytes.Bytes.new()
+        if how == "oversize" { head.push_u32_be(2000000u32) } else { head.push_u16_be(0u16) }
+        std.sys.Net.send(fd, head.view_of())?
+    }
+    let reply = protocol.recv_frame(fd)?
+    reply.to_str_range(0, reply.len())?
+}
+
+// Answers one connection of the pretend service. True after `Stop`.
+priv fn answer(move conn: std.os.Fd, version: u32, path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { protocol.FrameError, std.sys.IoError, std.Malformed } {
+    defer std.sys.Net.close_quiet(move conn)
+    let message = protocol.recv_frame(conn)?
+    let text = message.to_str_range(0, message.len())?
+    let stop = text.contains("\"Stop\"")
+    let reply: protocol.Reply = if stop { .Stopping } else { .WrongVersion }
+    if stop { std.sys.Fs.remove(path)? }
+    protocol.send_frame(conn, std.json.encode(protocol.Answer { protocol: version, reply }))?
+    print(if stop { "stopped" } else { "refused" })
+    stop
+}
+
+// A service of another version: it knows only `Stop`.
+priv fn pretend(version: u32) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    try {
+        let dir = protocol.socket_dir(std.sys.Env.var("XDG_RUNTIME_DIR") ?? "")
+        try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
+            std.sys.IoError { kind, path } => if !(kind is .Exists) { fail std.sys.IoError { kind, path } },
+        }
+        let path = socket()
+        let listener = std.sys.Unix.listen_with_mode(path, 4i32, 384u32)?
+        defer std.sys.Net.close_quiet(move listener)
+        print("listening")
+        while true {
+            let conn = std.sys.Unix.accept(listener)?
+            // A client that only checks whether somebody listens closes at once.
+            let stop = try { answer(move conn, version, path)? } catch {
+                protocol.FrameError.Closed => false,
+                protocol.FrameError.TooLong { .. } => false,
+                std.sys.IoError { .. } => false,
+                std.Malformed { .. } => false,
+            }
+            if stop { break }
+        }
+        0u8
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("servicectl: cannot listen"); 1u8 },
+    }
+}
+
+/// Runs one command of the test tool. Exits 2 on wrong arguments and 1 when the command fails.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "raw" { return raw("raw", args[1]) }
+        if args.len() == 1 && (args[0] == "oversize" || args[0] == "silent") { return raw(args[0], "") }
+        if args.len() == 2 && args[0] == "pretend" { return pretend((std.num.parse_u64(args[1]) ?? 0).to_u32()) }
+        let known = (args.len() == 1 && args[0] == "stop") || (args.len() == 2 && args[0] == "state") || (args.len() == 5 && args[0] == "set")
+        if !known {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2u8
+        }
+        call(args)
+    }
+}

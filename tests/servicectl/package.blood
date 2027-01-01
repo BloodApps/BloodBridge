@@ -1,0 +1,11 @@
+Package {
+    name: "servicectl"
+    entry: "servicectl.main"
+    deps: [
+        Dep { name: "protocol", caps: [.Net] }
+        Dep { name: "client", caps: [.Env, .Net, .Process, .Scheduler] }
+    ]
+    // Test tool only. `.Fs`: the folder and socket of the pretend service. The rest is what
+    // `client` needs, and output.
+    caps: [.Fs, .Env, .Net, .Process, .Stdio, .Scheduler]
+}

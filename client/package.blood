@@ -1,0 +1,9 @@
+Package {
+    name: "client"
+    deps: [
+        Dep { name: "protocol", caps: [.Net] }
+    ]
+    // `.Env`: `XDG_RUNTIME_DIR`. `.Net`: the socket. `.Process`: starting the service.
+    // `.Scheduler`: time limits and waiting.
+    caps: [.Env, .Net, .Process, .Scheduler]
+}

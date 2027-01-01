@@ -20,4 +20,8 @@ blood lint
 blood test
 # Only a build links the code.
 blood build bridge.main -o build/bloodbridge
+blood build service.main -o build/bloodbridged
+# A tool for the checks of the service only.
+blood build servicectl.main -o build/servicectl
+tests/service.sh build/bloodbridged build/servicectl
 echo "All checks passed"
