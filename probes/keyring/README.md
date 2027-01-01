@@ -8,13 +8,11 @@ arguments, environment, logs or output.
 ## Run
 
 On Ubuntu, install `libsecret-tools`, `gnome-keyring`, `dbus-daemon`,
-`dbus-bin` and `strace`, and have Blood 0.0.26 at hand. Then:
+`dbus-bin` and `strace`, and have Blood 0.0.30 at hand. Then:
 
 ```sh
 BLOOD=/path/to/blood ./run.sh   # BLOOD may be left out if blood is on PATH
 ```
-
-Newer releases need `BLOOD_TOOLCHAIN=local`; 0.0.30 passed too.
 
 It exits non-zero if a check fails. It uses only invented secrets and a
 disposable keyring: a temporary `HOME` and XDG folders, a private D-Bus

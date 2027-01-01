@@ -9,9 +9,8 @@ domain socket that only the same user can reach. It is not the hub of BloodBridg
 BLOOD=/path/to/blood ./run.sh   # or with blood on PATH
 ```
 
-It needs Linux, `flock` and Blood 0.0.26, the pinned release (0.0.30 passed too, with
-`BLOOD_TOOLCHAIN=local`). It works on a copy in a temporary folder, so nothing is built here. The
-checks with a second user need root and `setpriv` and are skipped without them.
+It needs Linux, `flock` and Blood 0.0.30. It works on a copy in a temporary folder, so nothing is
+built here. The checks with a second user need root and `setpriv` and are skipped without them.
 
 ## What it shows
 
