@@ -1,0 +1,5 @@
+namespace bridge
+
+test "the status line says that nothing is built yet" {
+    assert status() == "BloodBridge: nothing is built yet"
+}

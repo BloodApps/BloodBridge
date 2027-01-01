@@ -1,16 +1,30 @@
 # BloodBridge
 
-One account, keys and connectors for all Blood apps: the central hub.
+BloodBridge is a planned Linux desktop app that will give people who use [Blood apps](https://bloodapps.org) one place for their account, API keys and connectors.
 
-**Status: planned. Nothing is built yet.**
-
-BloodBridge is meant to be the hub that the other [Blood apps](https://bloodapps.org) share:
-
-- sign-in with a BloodApps account
-- API keys in one place
-- connectors to outside services
-- MCP between the apps
+**Status: planned.** So far there is only a project skeleton: a program that prints `BloodBridge: nothing is built yet`. There is no release.
 
 ## Systems
 
-A Linux desktop app comes first. It will be written in [Blood](https://blood-lang.org/).
+Linux comes first. The app is written in [Blood](https://blood-lang.org/).
+
+## Work on it
+
+```sh
+./check.sh
+```
+
+Runs every check and builds the program. [CONTRIBUTING.md](CONTRIBUTING.md) says what you need.
+
+## What it cannot do yet
+
+Everything it is planned for:
+
+- sign you in with a BloodApps account
+- keep API keys
+- connect to outside services
+- connect Blood apps with each other over MCP
+
+## More
+
+[Contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md), [MIT license](LICENSE).

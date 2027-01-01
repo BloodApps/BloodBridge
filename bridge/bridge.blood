@@ -1,0 +1,19 @@
+/// BloodBridge, the central hub of the Blood apps. Only the project skeleton is here so far.
+namespace bridge
+
+/// Returns the line that says what this program can do, without a line break.
+pub fn status() -> str {
+    "BloodBridge: nothing is built yet"
+}
+
+/// Writes `bridge.status` and a line break to standard output.
+///
+/// The exit status is 0, or 1 if standard output cannot be written.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("${status()}\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+    }
+}
