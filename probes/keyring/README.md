@@ -26,13 +26,21 @@ The real keyring is not touched. Nothing is built in this folder.
 - A secret goes in through stdin and comes out through stdout, byte for byte,
   including newlines and non-ASCII text. `strace` finds it in no argument or
   environment of any `secret-tool` call.
-- The longest secret is 8192 bytes. `secret-tool` cuts a longer one to that
-  length and still exits 0, so the probe refuses it before calling.
+- The longest secret is 8192 bytes. At that length and above, `secret-tool`
+  prints "password is too long" and still exits 0; a longer secret is cut to
+  8192 bytes. `store` is judged by the exit code, so the probe refuses a longer
+  secret before calling.
+- Attributes match by subset: `lookup` and `clear` also match items with extra
+  attributes, and `clear` removes all matches. Every item and call therefore
+  uses the same full set.
+- A name starting with `-` is refused, as `secret-tool` would read it as an
+  option.
 - Binary secrets (not UTF-8, or with a NUL byte) are refused. Base64 works and
   leaves room for 6144 raw bytes.
 - A missing item and a locked item look the same to `lookup` and `clear`
   (exit 1, no message). A following `search` without `--unlock` tells them
-  apart.
+  apart. `search` prints the secret of an unlocked item, so its output is only
+  checked for being empty and then overwritten.
 - No session bus and no Secret Service are errors, never "missing".
 - A service that hangs is cut off by the `Command` timeout.
 

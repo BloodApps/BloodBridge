@@ -111,6 +111,34 @@ fn roundtrip() needs { std.sys.Process, std.sys.Stdio } fails { KeyringError, Ch
 
     check(delete("item", WAIT)?, "delete removes the item")?
     check(lookup("item", WAIT)? is .None, "deleted item is missing")?
+
+    let option = try { lookup("-x", WAIT)? }
+    check(option is .Err(.BadName), "a name starting with - is refused")?
+    extra_attributes()?
+}
+
+// Two items that carry one attribute more than the probe asks for.
+fn extra_attributes() needs { std.sys.Process, std.sys.Stdio } fails { KeyringError, CheckFailed } {
+    store_extra("first")?
+    store_extra("second")?
+    check(lookup("shared", WAIT)? is .Some(_), "lookup also matches an item with an extra attribute")?
+    check(delete("shared", WAIT)?, "delete matches such items too")?
+    check(lookup("shared", WAIT)? is .None, "one delete removed every matching item")?
+}
+
+fn store_extra(copy: str) needs { std.sys.Process, std.sys.Stdio } fails { CheckFailed } {
+    let cmd = tool("store", "shared", WAIT)
+    std.sys.arg(mut cmd, "copy")
+    std.sys.arg(mut cmd, copy)
+    try {
+        let child = std.sys.spawn_stdin(cmd)?
+        let written = try { std.sys.PipeChild.write_all(mut child, std.bytes.of_str(MARK).view_of())? }
+        let out = std.sys.PipeChild.close(move child)?
+        check(succeeded(out.status) && written is .Ok(_), "item with an extra attribute is stored")?
+    } catch {
+        std.sys.IoError { kind, path } => fail CheckFailed { what: "extra item was not stored" },
+        _ => ?,
+    }
 }
 
 fn locked() needs { std.sys.Process, std.sys.Stdio } fails { CheckFailed } {

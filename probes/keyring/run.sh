@@ -64,12 +64,18 @@ if [[ ${1:-} == --inside ]]; then
     cat "$work/out"
     cat "$work/out" >>"$work/all-output"
 
-    # Why the probe has a length limit: secret-tool itself cuts silently.
-    printf '%08193d' 0 | secret-tool store --label=canary app bloodbridge-canary 2>"$work/canary" \
-        || fail "secret-tool refused 8193 bytes: MAX_SECRET needs a new look"
-    [[ $(secret-tool lookup app bloodbridge-canary | wc -c) == 8192 ]] \
-        || fail "secret-tool kept another length than 8192: MAX_SECRET needs a new look"
-    ok "secret-tool alone exits 0 for 8193 bytes and keeps 8192"
+    # Why the probe has a length limit: at 8192 bytes (all kept) and at 8193 (cut)
+    # secret-tool alone prints the same warning and exits 0, and store is judged
+    # by the exit code.
+    for length in 8192 8193; do
+        printf "%0${length}d" 0 | secret-tool store --label=canary app bloodbridge-canary 2>"$work/canary" \
+            || fail "secret-tool exit code for $length bytes is not 0: MAX_SECRET needs a new look"
+        grep -q 'password is too long' "$work/canary" \
+            || fail "secret-tool gave no warning for $length bytes: MAX_SECRET needs a new look"
+        [[ $(secret-tool lookup app bloodbridge-canary | wc -c) == 8192 ]] \
+            || fail "secret-tool did not keep 8192 of $length bytes: MAX_SECRET needs a new look"
+        ok "secret-tool alone: $length bytes, exit code 0, warning on stderr, 8192 kept"
+    done
 
     probe seed
     stop_daemon

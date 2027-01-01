@@ -4,11 +4,16 @@ namespace keyring_probe
 // swap it. A secret travels only through its stdin (store) and stdout (lookup),
 // never as an argument or environment variable. Names are arguments and visible
 // to other processes, so a name must not be secret.
+//
+// The Secret Service matches attributes by subset: `lookup`, `clear` and `search`
+// also match items that carry more attributes than asked for, and `clear` removes
+// every match. So every item and every call uses the same full set, `app` and
+// `name` (see `tool`), and nothing else may store items with these two.
 
 /// Longest secret, in bytes, that `secret-tool store` keeps completely (libsecret 0.21.4).
-/// A longer one is cut to this length while `secret-tool` still exits 0, so `store`
-/// refuses it before calling. At exactly this length the tool prints a warning but
-/// keeps every byte.
+/// At exactly this length and above, the tool prints "password is too long" on stderr
+/// and still exits 0; a longer secret is cut to this length. `store` judges the tool by
+/// its exit code alone, so it refuses a longer secret before calling.
 pub const MAX_SECRET: u64 = 8192
 
 /// Why a keyring call failed.
@@ -24,13 +29,17 @@ pub enum KeyringError {
     Unavailable,
     /// `secret-tool` ran longer than `timeout_ns` and was killed, for example while an unlock prompt waited.
     TimedOut,
+    /// The name starts with `-`, which `secret-tool` would read as an option. Nothing is run.
+    BadName,
 }
 
 /// Saves `secret` under `name`, replacing an item of the same name.
+/// Success means `secret-tool` exited 0; what it prints on stderr is ignored.
 /// Blocks for at most `timeout_ns` nanoseconds (`0` means no limit).
-/// Nothing is run if the secret is refused (`TooLong`, `NotText`).
+/// Nothing is run if the name or secret is refused (`BadName`, `TooLong`, `NotText`).
 /// A locked collection that stays locked fails `Unavailable`.
 pub fn store(name: str, secret: std.Redacted<Vec<u8>>, timeout_ns: u64) needs { std.sys.Process } fails { KeyringError } {
+    accept_name(name)?
     accept(secret.expose().view_of())?
     let cmd = tool("store", name, timeout_ns)
     try {
@@ -51,6 +60,7 @@ pub fn store(name: str, secret: std.Redacted<Vec<u8>>, timeout_ns: u64) needs { 
 /// On a desktop, a locked collection can open an unlock prompt first.
 /// Fails `TooLong` if another program saved more than `MAX_SECRET` bytes.
 pub fn lookup(name: str, timeout_ns: u64) -> Option<std.Redacted<Vec<u8>>> needs { std.sys.Process } fails { KeyringError } {
+    accept_name(name)?
     // One byte more than allowed, to tell "too long" from "exactly the limit".
     let out = run("lookup", name, timeout_ns, MAX_SECRET + 1u64)?
     if out.truncated || out.stdout.len() > MAX_SECRET { fail KeyringError.TooLong }
@@ -63,9 +73,11 @@ pub fn lookup(name: str, timeout_ns: u64) -> Option<std.Redacted<Vec<u8>>> needs
     }
 }
 
-/// Deletes the item saved under `name`. Returns `false` if there was none.
+/// Deletes every item that has this `name`, also one with further attributes.
+/// Returns `false` if there was none.
 /// Blocks for at most `timeout_ns` nanoseconds per `secret-tool` run (`0` means no limit).
 pub fn delete(name: str, timeout_ns: u64) -> bool needs { std.sys.Process } fails { KeyringError } {
+    accept_name(name)?
     let out = run("clear", name, timeout_ns, 4096u64)?
     if succeeded(out.status) {
         true
@@ -73,6 +85,10 @@ pub fn delete(name: str, timeout_ns: u64) -> bool needs { std.sys.Process } fail
         confirm_missing(name, out, timeout_ns)?
         false
     }
+}
+
+fn accept_name(name: str) fails { KeyringError } {
+    if name.starts_with("-") { fail KeyringError.BadName }
 }
 
 fn accept(secret: [u8]) fails { KeyringError } {
@@ -109,11 +125,19 @@ fn run(verb: str, name: str, timeout_ns: u64, limit: u64) -> std.sys.BytesOutput
 
 // `lookup` and `clear` exit 1 without a message both for a missing item and for a
 // locked one. `search` without `--unlock` still lists a locked item on stdout.
+//
+// WARNING: never log or keep what `search` prints. For an unlocked item it holds
+// the secret ("secret = ..."), which happens if the item appears or is unlocked
+// after the first call. Only "was anything printed" is used, then the bytes are
+// overwritten. Such a race is reported as `Locked`; calling again succeeds.
 fn confirm_missing(name: str, out: std.sys.BytesOutput, timeout_ns: u64) needs { std.sys.Process } fails { KeyringError } {
-    // A message on stderr means the service failed, not that the item is absent.
+    // For these two verbs, unlike `store`, exit 1 with a message means the service failed.
     if !(out.status is .Code { code: 1u8 }) || !out.stderr.is_empty() { fail KeyringError.Unavailable }
     let found = run("search", name, timeout_ns, 4096u64)?
-    if !found.stdout.is_empty() { fail KeyringError.Locked }
+    let listed = !found.stdout.is_empty()
+    // Best effort: copies inside the standard library and `secret-tool` remain.
+    for i in 0u64..found.stdout.len() { found.stdout[i] = 0u8 }
+    if listed { fail KeyringError.Locked }
     if !succeeded(found.status) { fail KeyringError.Unavailable }
 }
 

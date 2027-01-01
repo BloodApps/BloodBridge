@@ -9,6 +9,20 @@ fn refusal(secret: Vec<u8>) -> Option<KeyringError> {
     }
 }
 
+test "refuses names that look like options" {
+    // Only refused names reach the calls: `Process.Test` does not stand in for `run_bytes`.
+    provide { std.sys.Process.Test } {
+        let found = try { lookup("-x", 0u64)? }
+        assert found is .Err(.BadName)
+        let removed = try { delete("--all", 0u64)? }
+        assert removed is .Err(.BadName)
+        let saved = try { store("-", std.Redacted.new(Vec.new<u8>()), 0u64)? }
+        assert saved is .Err(.BadName)
+        let inside = try { accept_name("a-b")? }
+        assert inside is .Ok(_)
+    }
+}
+
 test "accepts text up to the limit" {
     assert refusal(Vec.new<u8>()) is .None
     assert refusal(std.bytes.of_str("line\nü €\n")) is .None
