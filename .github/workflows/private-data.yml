@@ -1,0 +1,17 @@
+# The same check as the git hook in .githooks/, for pushes that skipped it. It runs after the push,
+# so it cannot keep anything private: it only makes sure that somebody notices.
+# The steps are in the shared workflow in https://github.com/BloodApps/.github
+name: Private data
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: BloodApps/.github/.github/workflows/private-data-check.yml@main
