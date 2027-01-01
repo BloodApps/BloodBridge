@@ -8,7 +8,7 @@ namespace bridge.render
 priv struct Shot {
     name: str
     page: bridge.Page
-    /// `"full"`, `"empty"`, `"loading"`, `"error"` or `"menu"`.
+    /// `"full"`, `"empty"`, `"loading"`, `"error"`, `"refused"` or `"menu"`.
     state: str
     width: f32
     height: f32
@@ -55,6 +55,7 @@ priv fn shots() -> Vec<Shot> {
     shots.push(Shot { name: "loading", page: .Overview, state: "loading", width: 800.0, height: 560.0 })
     shots.push(Shot { name: "error", page: .Overview, state: "error", width: 800.0, height: 560.0 })
     shots.push(Shot { name: "error-settings", page: .Settings, state: "error", width: 800.0, height: 560.0 })
+    shots.push(Shot { name: "refused-settings", page: .Settings, state: "refused", width: 800.0, height: 560.0 })
     shots.push(Shot { name: "theme-menu", page: .Settings, state: "menu", width: 800.0, height: 560.0 })
     shots
 }
@@ -78,7 +79,7 @@ priv fn app_of(s: Shot, german: bool, light: bool) -> bridge.App {
     let settings = protocol.default_settings()
     settings.language = if german { .German } else { .English }
     settings.mode = if light { .Light } else { .Dark }
-    let app = bridge.App { page: s.page, settings, still: true, menu: s.state == "menu" }
+    let app = bridge.App { page: s.page, settings, still: true, menu: s.state == "menu", save_failed: s.state == "refused" }
     if s.state == "error" {
         app.error = .Some(.CannotStart)
     } else if s.state != "loading" {

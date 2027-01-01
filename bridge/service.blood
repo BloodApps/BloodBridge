@@ -99,7 +99,8 @@ priv fn serve(asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<brid
             rounds += 1
             let (answer, ok) = ask_service(program, move ask)
             failed = !ok
-            let _ = answers.try_send(move answer)
+            // Waits for room: the window counts on the answer to a change.
+            let _ = answers.send(move answer)
         }
         // Closed, the channel still hands out the changes that wait in it.
         let got = asks.recv_timeout(REFRESH_NS)
@@ -117,7 +118,11 @@ priv fn ask_service(program: str, move ask: Option<bridge.Ask>) -> (bridge.Answe
         }
         (bridge.Answer.State { state, saved }, true)
     } catch {
-        error => (bridge.Answer.Failed { error, saved }, false)
+        error => {
+            // A refused change comes from a service that works, so the worker goes on reading.
+            let works = saved && error is .Refused { .. }
+            (bridge.Answer.Failed { error, saved }, works)
+        }
     }
 }
 

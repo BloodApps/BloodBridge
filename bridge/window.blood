@@ -42,6 +42,9 @@ pub fn run_window() -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, s
         events(mut sh, mut app, asks, answers)
         // The window goes at once. The worker then sends the changes that still wait, and ends.
         sh.close()
+        // Nobody reads the answers any more, so the worker must not wait for room for one.
+        answers.close()
+        for ask in move app.last_asks() { let _ = asks.send(move ask) }
         asks.close()
         let _ = task.join()
     }
@@ -98,7 +101,15 @@ priv fn events(mut sh: ui.Window, mut app: bridge.App, asks: std.sync.Channel<br
             if app.hear(move answer) { w.invalidate() }
         }
         if app.asks.len() > 0 {
-            for ask in move std.mem.take(mut app.asks) { let _ = asks.try_send(move ask) }
+            for ask in move std.mem.take(mut app.asks) {
+                // An ask that finds no room stays for the next round.
+                if asks.try_send(move ask) is .Err(refused) {
+                    match move refused {
+                        .Full { item } => app.asks.push(move item),
+                        .Closed { .. } => {}
+                    }
+                }
+            }
         }
     }
 }

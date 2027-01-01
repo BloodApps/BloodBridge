@@ -22,6 +22,8 @@ The service program `bloodbridged` must be in the same folder as `bloodbridge`. 
 | Connectors & skills | Each connector or skill and whether it is on |
 | Settings | The signed-in account, theme, light or dark, language, and whether the service runs |
 
+A change of a setting is sent to the service at once, one at a time: changes made while one is on its way are combined, and the newest is sent when the answer is there. If the service cannot save a change (see [Storage](service.md#storage)), the window goes back to the saved settings and says so on the settings page.
+
 The texts are English or German. With the setting `System`, the window is German when the first set variable of `LC_ALL`, `LC_MESSAGES` and `LANG` starts with `de`, and it is light when the desktop portal or GNOME asks for light windows, else dark.
 
 ## Check of the built window

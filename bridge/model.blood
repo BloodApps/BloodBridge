@@ -41,8 +41,12 @@ pub struct App {
     pub error: Option<client.ClientError> = .None
     /// The settings in use. They lead the ones of `data` while a change is on its way.
     pub settings: protocol.Settings = protocol.default_settings()
-    /// Changes of the settings that the service has not answered yet.
-    pub saving: u64 = 0
+    /// A change of the settings is on its way to the service. There is never more than one.
+    pub saving: bool = false
+    /// The newest settings, changed while another change was on its way. Sent when that is answered.
+    pub pending: Option<protocol.Settings> = .None
+    /// The service refused the last change of the settings.
+    pub save_failed: bool = false
     pub german_system: bool = false
     pub light_system: bool = false
     /// The menu of the themes is open.
@@ -88,16 +92,27 @@ pub fn App.look(s: bridge.App) -> controls.Look {
 pub fn App.hear(mut s: bridge.App, move answer: bridge.Answer) -> bool {
     match move answer {
         .State { state, saved } => {
-            if saved && s.saving > 0 { s.saving -= 1 }
-            let changed = s.error is .Some(_) || s.data is .None || (s.data is .Some(old) && std.json.encode(old) != std.json.encode(state))
+            let recovered = saved && s.save_failed
+            if saved {
+                s.save_failed = false
+                send_pending(mut s)
+            }
+            let changed = recovered || s.error is .Some(_) || s.data is .None || (s.data is .Some(old) && std.json.encode(old) != std.json.encode(state))
             s.error = .None
-            let adopt = s.saving == 0 && s.settings != state.settings
+            let adopt = !s.saving && s.settings != state.settings
             if adopt { s.settings = copy_settings(state.settings) }
             s.data = .Some(move state)
             changed || adopt
         }
         .Failed { error, saved } => {
-            if saved && s.saving > 0 { s.saving -= 1 }
+            if saved { send_pending(mut s) }
+            // The service answered, so it is there: it only could not keep the change.
+            if saved && error is .Refused { .. } {
+                s.error = .None
+                s.save_failed = true
+                if !s.saving && s.data is .Some(data) { s.settings = copy_settings(data.settings) }
+                return true
+            }
             let changed = match s.error {
                 .Some(old) => error_text(old, false) != error_text(error, false),
                 .None => true,
@@ -118,8 +133,26 @@ priv fn copy_settings(v: protocol.Settings) -> protocol.Settings {
 }
 
 priv fn save(mut s: bridge.App) {
-    s.saving += 1
-    s.asks.push(.Save { settings: copy_settings(s.settings) })
+    s.save_failed = false
+    s.pending = .Some(copy_settings(s.settings))
+    if !s.saving { send_pending(mut s) }
+}
+
+// Called when no change is on its way: sends the one that waits, if any.
+priv fn send_pending(mut s: bridge.App) {
+    s.saving = false
+    if std.mem.take(mut s.pending) is .Some(settings) {
+        s.saving = true
+        s.asks.push(.Save { settings })
+    }
+}
+
+/// What the worker still has to get before the window ends: the asks not sent yet, then the
+/// change that waits for an answer.
+pub fn App.last_asks(mut s: bridge.App) -> Vec<bridge.Ask> {
+    let asks = std.mem.take(mut s.asks)
+    if std.mem.take(mut s.pending) is .Some(settings) { asks.push(.Save { settings }) }
+    asks
 }
 
 /// The place of the theme in use in `theme.all()`.

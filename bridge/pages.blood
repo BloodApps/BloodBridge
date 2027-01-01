@@ -165,6 +165,10 @@ priv fn settings_page(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.
                 let chosen: u64 = match s.settings.language { .System => 0, .German => 1, .English => 2 }
                 controls.segmented(mut v, "control", [tr(lang, .System), tr(lang, .German), tr(lang, .English)], chosen, look, CHOICE_WIDE) { at => .LanguageChoice { at } }
             }
+            if s.save_failed {
+                write(mut v, "not-saved", tr(lang, .NotSaved), font(look.text, look.d.text_size.body), p.text)
+                v.describe_live_polite()
+            }
         }
     }
     section(mut v, "service", tr(lang, .Service), width, look) { mut v, inside =>
