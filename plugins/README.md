@@ -4,7 +4,7 @@ A package for [Blood apps](https://bloodapps.org) that runs plugins written by t
 
 Installing plugins, a catalogue, screens and storing approvals are not part of the package.
 
-[A plugin folder](#a-plugin-folder), [the manifest](#the-manifest-format-1), [for plugin authors](#for-plugin-authors), [for apps](#for-apps), [not covered](#not-covered).
+[A plugin folder](#a-plugin-folder), [the manifest](#the-manifest-format-1), [for plugin authors](#for-plugin-authors), [for apps](#for-apps), [time](#time), [errors](#errors), [not covered](#not-covered).
 
 ## A plugin folder
 
@@ -68,20 +68,20 @@ One list holds everything a plugin wants in an app. A right that starts with `be
 
 The app says which actions and app functions it has, and what `data` holds.
 
-A returned table has exactly that one key, with a text that is not blank. The user sees it as one line of at most 200 bytes; line breaks and tabs become spaces, other control characters are removed, and the rest is cut off. Any other return value is a bad reply: the action goes on and the app gets a report. The same happens when the function is missing, fails or reaches a limit.
+A returned table has exactly that one key, with a text that shows at least one character, by the rule for a line in the manifest. Only its first 4096 bytes are looked at. The user sees it as one line of at most 200 bytes; line breaks and tabs become spaces, other control characters are removed, and the rest is cut off. Any other return value is a bad reply: the action goes on and the app gets a report. The same happens when the function is missing, fails or reaches a limit.
 
 ### App functions
 
 An app function is a global, such as `song_read()`. One that the user did not allow is `nil`. It can be called only from inside your functions, not at the top level of the script.
 
-It takes up to 8 arguments: `nil`, booleans, numbers and UTF-8 text of at most 65,536 bytes each. Control characters except tab and line feed, and marks that change the writing direction, are removed from text. It can return any value. When it does not work, its error is `'song_read' failed` (with its own name), without any text from the app.
+It takes up to 8 arguments: `nil`, booleans, numbers and UTF-8 text of at most 65,536 bytes each. Control characters except tab and line feed, and marks that change the writing direction, are removed from text. One call of a plugin may pass them at most 1 MiB of text in total. It can return any value. When it does not work, its error is `'song_read' failed` (with its own name), without any text from the app.
 
 ### What the script can use
 
 The script runs in the [`lua` package of Blood](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/lua), a Lua 5.1 interpreter. `io`, `os`, `require`, `load`, `dofile`, `debug`, `package` and coroutines do not exist.
 
 - Every call starts from nothing: globals are not kept between calls.
-- `print` does nothing.
+- `print` shows nothing, but what it is given still counts against the memory limit.
 - `math.random` gives the same numbers in every call.
 
 ### Limits
@@ -93,6 +93,7 @@ The script runs in the [`lua` package of Blood](https://github.com/anomalyco/blo
 | Lua tables in one call | 65,536 |
 | Call depth | 100 |
 | Calls of app functions in one call, refused ones included | 100 |
+| Text passed to app functions in one call, refused calls included | 1 MiB |
 
 Reaching a limit ends the call, and `pcall` cannot catch it.
 
@@ -188,9 +189,13 @@ Word count: The song has no title.
 ### The flow
 
 1. `plugins.load(path)` reads the plugin.
-2. Show the user `p.part(app).rights`. If they agree, `p.approve(app)` makes an `Approval` of all of them. Store it.
+2. Show the user the plugin's name, its `id` and `p.part(app).rights`. Two plugins may have the same name, never in one runner the same `id`. If the user agrees, `p.approve(app)` makes an `Approval` of all of them. Store it.
 3. `Runner.new(app, offered)`, then `add` each plugin with its stored approval. At most 20 fit in one runner. `add` grants the rights that the plugin wants and the approval holds.
 4. `menu`, `run_menu`, `before` and `after` run the plugins. `before` asks them in the order they were added and stops at the first cancel. `after` takes the name of the action, as `before` does.
+
+Two mistakes of the app ask no plugin, and `before` and `after` report them as a problem with an empty `plugin` and `plugin_name`: an action whose hook is not in `offered` (`UnknownAction`, for example `before("Save", ..)` or `before("before_save", ..)`), and `data` with more than 64 lists and records inside one another (`TooDeep`). A result of `App.call` that is nested deeper than that fails like a refusal.
+
+There is no function that removes a plugin. To switch one off, make a new runner without it.
 
 After an update, `add` fails with `Changed`. Ask the user if `p.new_rights(old)` is not empty. If it is empty, you may store a new approval without asking, but only if your app or the hub made the update itself.
 
@@ -202,10 +207,14 @@ After an update, `add` fails with `Changed`. Ask the user if `p.new_rights(old)`
 - Store approvals outside the plugin's folder.
 - Show the texts of plugins as plain text, with the plugin's name.
 - Show problems to the user.
-- After a cancel, let the user do the action anyway or switch the plugin off.
+- After a cancel, let the user do the action anyway or switch the plugin off (a new runner without it).
 - Do not call a runner from `App.call`. The compiler refuses it for the runner that is running; do not reach for a second one.
 - Keep app functions fast: the step limit does not cover them.
 - Keep `data` small: it counts against the memory limit of the call.
+
+## Time
+
+The limits bound the work of a plugin, not the time it takes. The worst case measured for one `before` with 20 hostile plugins was about 2 seconds, or 100 ms for each; most runs of the worst scripts took about 1 second. This was a release build with Blood 0.0.26 on Linux x86-64 (a virtual machine with 4 Intel Xeon cores at 2.3 GHz), with app functions that return at once and without `data`. Other scripts, data or computers may take longer.
 
 ## Errors
 
@@ -232,15 +241,17 @@ The package returns data, not messages. The app words the error for its user.
 | `TooMany` | the runner holds 20 plugins |
 | `BadScript { detail }` | the script does not compile within the limits |
 
-A call of a plugin that does not work never stops the action. It is listed in `problems`, with the plugin, the function and a `detail` in English for plugin authors:
+Nothing in this table stops the action. It is listed in `problems`, with the plugin, the function and a `detail` in English for plugin authors:
 
 | `ProblemKind` | Meaning |
 |---|---|
 | `Limit` | a limit was reached |
 | `Failed` | the script failed, or the function is missing |
 | `BadReply` | the function returned something else than allowed; `detail` is empty |
+| `UnknownAction` | the app named an action it does not offer; `plugin` and `detail` are empty |
+| `TooDeep` | the app passed `data` that is nested too deeply; `plugin` and `detail` are empty |
 
 ## Not covered
 
 - A bug in the interpreter that traps would end the app; Blood cannot catch a trap. No such case is known.
-- The package was checked on Linux x86-64 only. Android was not checked.
+- The package was tested with Blood 0.0.26, and with 0.0.28 as a dependency of another workspace, on Linux x86-64 only. Android was not checked.

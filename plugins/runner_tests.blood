@@ -10,14 +10,28 @@ priv layer Songs(title: str): plugins.App {
                 0 => .Nil,
                 _ => args[0].clone(),
             },
+            "nest" => match args.len() {
+                0 => .Nil,
+                _ => match args[0] {
+                    .Num(depth) => nested(depth.to_u64()),
+                    _ => .Nil,
+                },
+            },
             _ => { fail plugins.Refused {} }
         }
     }
 }
 
+/// `depth` lists, one inside the other.
+priv fn nested(depth: u64) -> plugins.Value {
+    let v: plugins.Value = .Text("core")
+    for _ in 0..depth { v = .List([move v]) }
+    v
+}
+
 /// Every right the app knows.
 priv fn offered() -> Vec<str> {
-    ["song_read", "words", "echo", "broken", "before_save", "after_save"]
+    ["song_read", "words", "echo", "nest", "broken", "before_save", "before_open", "after_save"]
 }
 
 /// A plugin named `id` that wants `wanted` and has the menu entry `count`.
@@ -111,7 +125,7 @@ test "a hook stops an action with a reason" {
             .. " " .. all[1] .. all[3] .. " " .. song_read().title }
         end
         """
-    let r = allowed(script)?
+    let r = runner_with(script, ["song_read", "words", "before_save"])?
     let data: plugins.Value = .Record([
         plugins.Field { name: "name", value: .Text("Lied") },
         plugins.Field { name: "parts", value: .List([.Text("a"), .Nil, .Text("c")]) },
@@ -297,6 +311,12 @@ test "a bad reply lets the action go on and is reported" {
         "{ cancel = 'a', x = 1 }",
         "{ message = 'a' }",
         "{ 'no' }",
+        // A Hangul filler, a no-break space and a combining mark show nothing.
+        "{ cancel = '\\227\\133\\164' }",
+        "{ cancel = ' \\194\\160 ' }",
+        "{ cancel = '\\204\\129' }",
+        // Only the first 4096 bytes are looked at.
+        "{ cancel = string.rep('\\226\\128\\139', 2000) .. 'no' }",
     ]
     provide { Songs("x") } {
         for reply in replies {
@@ -379,4 +399,95 @@ test "a runner takes at most 20 plugins" {
     let p = plugin("p20", offered(), "")?
     assert add_error(mut r, p, approval("p20", p.digest(), offered())) == .Some(.TooMany)
     assert r.menu().len() == 20
+}
+
+test "a message that shows nothing is a bad reply" {
+    let r = allowed("function after_save() return { message = '\\227\\133\\164' } end")?
+    provide { Songs("x") } {
+        let out = r.after("save", .Nil)
+        assert out.messages.is_empty()
+        assert out.problems.map { p => p.kind } == [.BadReply]
+    }
+}
+
+test "one call of a plugin may pass 1 MiB of text" {
+    // 16 texts of 64 KiB are exactly 1 MiB.
+    let full = "local s = string.rep('x', 65536) for i = 1, 16 do pcall(words, s) end"
+    provide { Songs("x") } {
+        let within = allowed("function before_save() $full end")?
+        for _ in 0..2 {
+            let v = within.before("save", .Nil)
+            assert v.cancel == .None
+            assert v.problems.is_empty()
+        }
+        assert kind_of("function before_save() $full pcall(words, 'x') return { cancel = 'went on' } end")? == .Some(.Limit)
+        // Every argument of every call counts, of refused calls too.
+        assert kind_of("function before_save() local s = string.rep('x', 65536) pcall(echo, s, s, s, s, s, s, s, s, s) pcall(echo, s, s, s, s, s, s, s, s) return { cancel = 'went on' } end")? == .Some(.Limit)
+    }
+}
+
+priv fn app_problem(function: str, kind: plugins.ProblemKind) -> plugins.Problem {
+    plugins.Problem { plugin: "", plugin_name: "", function: function.clone(), kind, detail: "" }
+}
+
+test "an action the app does not offer is reported" {
+    let r = allowed("function before_save() return { cancel = 'no' } end")?
+    provide { Songs("x") } {
+        for action in ["Save", "before_save", "close"] {
+            let v = r.before(action, .Nil)
+            assert v.cancel == .None
+            assert v.problems == [app_problem("before_$action", .UnknownAction)]
+        }
+        let out = r.after("open", .Nil)
+        assert out.messages.is_empty()
+        assert out.problems == [app_problem("after_open", .UnknownAction)]
+    }
+}
+
+test "data nested too deeply is reported and not passed on" {
+    let r = allowed("function before_save(data) return { cancel = 'seen' } end function after_save() return { message = 'seen' } end")?
+    provide { Songs("x") } {
+        let within = r.before("save", nested(64))
+        assert within.cancel == .Some(said("seen"))
+        assert within.problems.is_empty()
+        for depth in [65u64, 50_000] {
+            let v = r.before("save", nested(depth))
+            assert v.cancel == .None
+            assert v.problems == [app_problem("before_save", .TooDeep)]
+            let out = r.after("save", nested(depth))
+            assert out.messages.is_empty()
+            assert out.problems == [app_problem("after_save", .TooDeep)]
+        }
+    }
+}
+
+test "a result nested too deeply fails the app function" {
+    let r = allowed("function before_save() local a = pcall(nest, 64) local b, e = pcall(nest, 65) local c = pcall(nest, 50000) return { cancel = tostring(a) .. ' ' .. tostring(b) .. ' ' .. tostring(e) .. ' ' .. tostring(c) } end")?
+    provide { Songs("x") } {
+        assert r.before("save", .Nil).cancel == .Some(said("true false 'nest' failed false"))
+    }
+}
+
+test "a script that takes too long to compile is refused" {
+    let lines: Vec<str> = []
+    for i in 0..25_000 { lines.push("a$i=1") }
+    let p = plugin("wc", offered(), std.text.join(lines, "\n"))?
+    let r = plugins.Runner.new("song", offered())
+    let refused = add_error(mut r, p, approval("wc", p.digest(), offered()))
+    assert refused is .Some(.BadScript { .. })
+}
+
+test "calls are only 100 deep and a call has at most 65536 tables" {
+    provide { Songs("x") } {
+        assert kind_of("function before_save() local function f(n) if n == 0 then return 0 end return 1 + f(n - 1) end f(150) return { cancel = 'went on' } end")? == .Some(.Limit)
+        let many = allowed("function before_save() for i = 1, 70000 do local t = {} end return { cancel = 'went on' } end")?
+        assert problem_of(many.before("save", .Nil)).map { move p => p.detail } == .Some("script exceeded maximum table count")
+    }
+}
+
+test "a hook is not an app function" {
+    let r = allowed("function before_save() return { cancel = type(after_save) .. ' ' .. type(before_open) } end")?
+    provide { Songs("x") } {
+        assert r.before("save", .Nil).cancel == .Some(said("nil nil"))
+    }
 }

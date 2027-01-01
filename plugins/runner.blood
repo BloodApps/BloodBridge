@@ -10,6 +10,9 @@ pub const MAX_MEMORY: u64 = 16_777_216
 /// The most calls of app functions in one call of a plugin.
 pub const MAX_CALLS: u64 = 100
 
+/// The most bytes of text that one call of a plugin may pass to app functions.
+pub const MAX_TEXT_BYTES: u64 = 1_048_576
+
 /// The most plugins in one runner.
 pub const MAX_PLUGINS: u64 = 20
 
@@ -79,13 +82,19 @@ pub struct Message {
 /// What went wrong in a call of a plugin.
 @derive(Copy, Eq, Show)
 pub enum ProblemKind {
-    /// The plugin used too many steps, too much memory, too deep calls, too many tables or
-    /// too many calls of app functions.
+    /// The plugin used too many steps, too much memory, too deep calls, too many tables,
+    /// too many calls of app functions or passed them too much text.
     Limit
     /// The script failed, or the function is missing.
     Failed
     /// The function returned something the package does not accept.
     BadReply
+    /// The app named an action whose hook is not among the rights it offers, so no plugin
+    /// was asked. A mistake of the app, not of a plugin.
+    UnknownAction
+    /// The app passed `data` nested deeper than [[plugins.MAX_NESTING]], so no plugin was
+    /// asked. A mistake of the app, not of a plugin.
+    TooDeep
 }
 
 /// A call of a plugin that did not work. It never stops the action.
@@ -142,10 +151,14 @@ pub fn Runner.add(mut r: Runner, p: Plugin, approval: Approval) fails { AddError
     }
     if r.active.len() >= MAX_PLUGINS { fail AddError.TooMany }
     let chunk = try { lua.compile(p.script, limits())? } catch {
-        lua.Error { message, .. } => { fail AddError.BadScript { detail: clean(message, true, 200) } }
+        lua.Error { message, .. } => { fail bad_script(message) }
     }
     let granted = part.rights.filter { x => approval.rights.contains(x) }
     r.active.push(Active { id: move id, name: p.manifest.name.clone(), granted: move granted, menu: part.menu.clone(), chunk: move chunk })
+}
+
+priv fn bad_script(message: str) -> AddError {
+    AddError.BadScript { detail: shown(message) }
 }
 
 /// The menu entries of all plugins, in the order the plugins were added.
@@ -171,14 +184,23 @@ pub fn Runner.run_menu(mut r: Runner, plugin: str, id: str) -> Outcome needs { A
 }
 
 /// Asks the plugins that may see `action` whether it may happen, in the order they were
-/// added, and stops at the first that says no.
+/// added, and stops at the first that says no. An `action` whose hook is not offered, or
+/// `data` that is nested too deeply, asks no plugin and is listed in the problems.
 pub fn Runner.before(mut r: Runner, action: str, data: Value) -> Verdict needs { App } {
     let hook = "before_$action"
     let problems: Vec<Problem> = []
+    if !r.offered.contains(hook) {
+        problems.push(app_problem(hook, .UnknownAction))
+        return Verdict { cancel: .None, problems }
+    }
+    let .Some(arg) = to_lua(data, 0) else {
+        problems.push(app_problem(hook, .TooDeep))
+        return Verdict { cancel: .None, problems }
+    }
     for a in r.active {
         if !a.granted.contains(hook) { continue }
         try {
-            if a.invoke(hook, [to_lua(data)], "cancel")? is .Some(reason) {
+            if a.invoke(hook, [arg.clone()], "cancel")? is .Some(reason) {
                 return Verdict { cancel: .Some(a.message(reason)), problems }
             }
         } catch { Trouble { kind, detail } => { problems.push(a.problem(hook, kind, detail)) } }
@@ -186,14 +208,29 @@ pub fn Runner.before(mut r: Runner, action: str, data: Value) -> Verdict needs {
     Verdict { cancel: .None, problems }
 }
 
-/// Tells the plugins that may see `action` that it happened.
+/// Tells the plugins that may see `action` that it happened. An `action` whose hook is not
+/// offered, or `data` that is nested too deeply, tells no plugin and is listed in the
+/// problems.
 pub fn Runner.after(mut r: Runner, action: str, data: Value) -> Outcome needs { App } {
     let hook = "after_$action"
     let out = Outcome { messages: [], problems: [] }
+    if !r.offered.contains(hook) {
+        out.problems.push(app_problem(hook, .UnknownAction))
+        return out
+    }
+    let .Some(arg) = to_lua(data, 0) else {
+        out.problems.push(app_problem(hook, .TooDeep))
+        return out
+    }
     for a in r.active {
-        if a.granted.contains(hook) { run_for_message(a, hook, [to_lua(data)], mut out) }
+        if a.granted.contains(hook) { run_for_message(a, hook, [arg.clone()], mut out) }
     }
     out
+}
+
+/// A mistake of the app, so no plugin is named.
+priv fn app_problem(function: str, kind: ProblemKind) -> Problem {
+    Problem { plugin: "", plugin_name: "", function: function.clone(), kind, detail: "" }
 }
 
 priv fn run_for_message(a: Active, function: str, args: [lua.Value], mut out: Outcome) needs { App } {
@@ -228,7 +265,7 @@ priv fn Active.invoke(a: Active, function: str, args: [lua.Value], key: str) -> 
         provide { Gate(a.granted) } { vm.call_with_host(function, args)? }
     } catch {
         lua.Error { kind, message } => {
-            fail Trouble { kind: if kind is .Limit { ProblemKind.Limit } else { ProblemKind.Failed }, detail: clean(message, true, 200) }
+            fail Trouble { kind: if kind is .Limit { ProblemKind.Limit } else { ProblemKind.Failed }, detail: shown(message) }
         }
     }
     read_reply(reply, key)?
@@ -238,13 +275,13 @@ priv fn is_hook(right: str) -> bool {
     right.starts_with("before_") || right.starts_with("after_")
 }
 
-/// `nil`, or a table with exactly one entry, `key`, that holds a text which is not blank.
+/// `nil`, or a table with exactly one entry, `key`, that holds a text which shows something.
 priv fn read_reply(reply: lua.Value, key: str) -> Option<str> fails { Trouble } {
     if reply is .Nil { return .None }
     if reply is .Table(entries) {
         if entries.len() == 1 && lua.Value.get_view(reply, key) is .Some(v) && v.to_str() is .Some(text) {
-            let line = clean(text, true, 200)
-            if !line.trim().is_empty() { return .Some(line) }
+            let line = shown(text)
+            if has_visible(line) { return .Some(line) }
         }
     }
     fail Trouble { kind: .BadReply, detail: "" }

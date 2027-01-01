@@ -3,6 +3,9 @@ namespace plugins
 /// The longest text, in bytes, that a plugin may pass to an app function.
 priv const MAX_TEXT: u64 = 65_536
 
+/// How many lists and records may be inside one another in a value of an app.
+pub const MAX_NESTING: u64 = 64
+
 /// A value that goes between an app and a plugin.
 pub enum Value {
     /// Nothing, `nil` in Lua.
@@ -44,19 +47,31 @@ priv fn from_lua(v: lua.Value) -> Option<Value> {
     }
 }
 
-priv fn to_lua(v: Value) -> lua.Value {
+/// `v` for Lua, which is inside `depth` lists and records. `.None` if it is nested deeper
+/// than `MAX_NESTING`, which would overflow the stack.
+priv fn to_lua(v: Value, depth: u64) -> Option<lua.Value> {
     match v {
-        .Nil => .Nil,
-        .Bool(b) => .Bool(b),
-        .Num(n) => .Num(n),
-        .Text(text) => lua.Value.from_str(text),
+        .Nil => .Some(.Nil),
+        .Bool(b) => .Some(.Bool(b)),
+        .Num(n) => .Some(.Num(n)),
+        .Text(text) => .Some(lua.Value.from_str(text)),
         .List(items) => {
+            if depth >= MAX_NESTING { return .None }
             let out: Vec<lua.Entry> = []
             for i in 0..items.len() {
-                out.push(lua.Entry { key: .Num((i + 1).to_f64()), value: to_lua(items[i]) })
+                let .Some(value) = to_lua(items[i], depth + 1) else { return .None }
+                out.push(lua.Entry { key: .Num((i + 1).to_f64()), value: move value })
             }
-            .Table(out)
+            .Some(.Table(out))
         }
-        .Record(fields) => .Table(fields.map { f => lua.Entry { key: lua.Value.from_str(f.name), value: to_lua(f.value) } }),
+        .Record(fields) => {
+            if depth >= MAX_NESTING { return .None }
+            let out: Vec<lua.Entry> = []
+            for f in fields {
+                let .Some(value) = to_lua(f.value, depth + 1) else { return .None }
+                out.push(lua.Entry { key: lua.Value.from_str(f.name), value: move value })
+            }
+            .Some(.Table(out))
+        }
     }
 }

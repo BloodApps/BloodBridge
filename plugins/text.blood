@@ -24,6 +24,16 @@ priv fn is_hidden(c: u32) -> bool {
     c < 32 || (c >= 127 && c < 160) || c == 0xAD || c == 0x61C || c == 0x180E || c == 0x200B || c == 0x200E || c == 0x200F || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206F) || c == 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB) || (c >= 0xE0000 && c <= 0xE007F)
 }
 
+/// How many bytes of a plugin's text are looked at for a text that is shown, which is far
+/// more than the 200 that are kept. Characters that are removed cost time, too.
+priv const MAX_SCANNED: u64 = 4096
+
+/// The one clean line of at most 200 bytes that the user or the app gets from the text of a
+/// plugin.
+priv fn shown(text: str) -> str {
+    clean(text[0..std.text.floor_char_boundary(text, MAX_SCANNED)], true, 200)
+}
+
 /// Whether at least one character of `text` can be seen.
 priv fn has_visible(text: str) -> bool {
     for c in text.chars() {
