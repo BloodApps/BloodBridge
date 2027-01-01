@@ -1,0 +1,53 @@
+{
+  "name": "BloodBridge",
+  "status": "build",
+  "source": "https://github.com/BloodApps/BloodBridge",
+  "en": {
+    "title": "One hub for all Blood apps",
+    "description": "BloodBridge is a planned Linux desktop app that will give you one place for your account, API keys and connectors in every Blood app. So far there is only a project skeleton and no release.",
+    "features": [
+      { "title": "One account", "text": "Sign in once with a BloodApps account.", "planned": true },
+      { "title": "API keys in one place", "text": "Store your keys once instead of in every app.", "planned": true },
+      { "title": "Connectors", "text": "Connect to outside services from one place.", "planned": true },
+      { "title": "Apps that talk to each other", "text": "Blood apps connect with each other over MCP.", "planned": true },
+      { "title": "Plugins", "text": "The format for user plugins is defined and their manifests can be read and checked. Plugins cannot run yet." }
+    ],
+    "requirements": [
+      "Linux on an x86-64 processor with AVX2",
+      "Bash, curl and Clang 16 or newer to build it"
+    ],
+    "try": {
+      "steps": [
+        "Get the source from GitHub.",
+        "Run the checks, which also build the program. Blood is downloaded for you.",
+        "Start it. For now it only says that nothing is built yet."
+      ],
+      "code": "git clone https://github.com/BloodApps/BloodBridge\ncd BloodBridge\n./check.sh\nbuild/bloodbridge"
+    },
+    "join": "Open an issue with your idea or pick one, and wait for the maintainer to agree before you start. CONTRIBUTING.md says how."
+  },
+  "de": {
+    "title": "Eine Zentrale für alle Blood-Apps",
+    "description": "BloodBridge ist eine geplante Desktop-App für Linux, die dir in allen Blood-Apps einen Ort für Konto, API-Schlüssel und Konnektoren geben soll. Bisher gibt es nur ein Projektgerüst und keine Veröffentlichung.",
+    "features": [
+      { "title": "Ein Konto", "text": "Einmal mit einem BloodApps-Konto anmelden.", "planned": true },
+      { "title": "API-Schlüssel an einem Ort", "text": "Schlüssel einmal hinterlegen statt in jeder App.", "planned": true },
+      { "title": "Konnektoren", "text": "Äußere Dienste an einer Stelle anbinden.", "planned": true },
+      { "title": "Apps, die miteinander reden", "text": "Blood-Apps verbinden sich untereinander über MCP.", "planned": true },
+      { "title": "Plugins", "text": "Das Format für eigene Plugins steht, und ihre Manifeste lassen sich lesen und prüfen. Ausführen lassen sich Plugins noch nicht." }
+    ],
+    "requirements": [
+      "Linux auf einem x86-64-Prozessor mit AVX2",
+      "Bash, curl und Clang 16 oder neuer zum Bauen"
+    ],
+    "try": {
+      "steps": [
+        "Hol dir den Quelltext von GitHub.",
+        "Starte die Prüfungen, sie bauen auch das Programm. Blood wird für dich heruntergeladen.",
+        "Starte es. Vorerst sagt es nur, dass noch nichts gebaut ist."
+      ],
+      "code": "git clone https://github.com/BloodApps/BloodBridge\ncd BloodBridge\n./check.sh\nbuild/bloodbridge"
+    },
+    "join": "Eröffne ein Issue mit deiner Idee oder such dir eines aus und warte, bis der Maintainer zustimmt, bevor du anfängst. Wie das geht, steht in CONTRIBUTING.md."
+  }
+}

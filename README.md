@@ -16,6 +16,10 @@ Linux comes first. The app is written in [Blood](https://blood-lang.org/).
 
 Runs every check and builds the program. [CONTRIBUTING.md](CONTRIBUTING.md) says what you need.
 
+## Website
+
+The texts of the website, in English and German, are in [site/app.json](site/app.json). `sh site/build.sh` builds the pages into `_site/` with the [shared template](https://github.com/BloodApps/BloodTheme/tree/main/web); it needs Git, Node.js and a network connection. The website is not published yet.
+
 ## What it cannot do yet
 
 Everything it is planned for:
