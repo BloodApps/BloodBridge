@@ -16,4 +16,4 @@ There is no guaranteed response time. Please give us time to publish a fix befor
 
 ## Supported versions
 
-Only the current `main` is supported. There is no release yet, and there is only a project skeleton.
+Only the current `main` is supported. There is no release yet.

@@ -1,0 +1,133 @@
+/// The render check: draws every page without a window, in both languages and both modes, and fails
+/// on a layout finding. `bridge-render <folder>` also writes the pictures there as PPM files.
+///
+/// All data in it is invented.
+namespace bridge.render
+
+/// One picture.
+priv struct Shot {
+    name: str
+    page: bridge.Page
+    /// `"full"`, `"empty"`, `"loading"`, `"error"`, `"refused"` or `"menu"`.
+    state: str
+    width: f32
+    height: f32
+}
+
+/// Draws all pictures. The exit status is 0, or 1 if one has a finding or cannot be drawn.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { ui.WindowHost } { run(std.sys.Env.arg(0)) }
+}
+
+priv fn run(folder: Option<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    if folder is .Some(f) {
+        try {
+            std.sys.Fs.make_dir_all(f)?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot make $f"); return 1 }
+        }
+    }
+    let faults: u64 = 0
+    let count: u64 = 0
+    for german in [false, true] {
+        for light in [false, true] {
+            for s in shots() {
+                let lang = if german { "de" } else { "en" }
+                let mode = if light { "light" } else { "dark" }
+                let name = "${s.name}-$mode-$lang"
+                count += 1
+                if !shoot(s, german, light, name, folder) { faults += 1 }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("render check: $count pictures, $faults with findings")
+    if faults == 0 { 0 } else { 1 }
+}
+
+priv fn shots() -> Vec<Shot> {
+    let shots: Vec<Shot> = []
+    for page in bridge.pages() {
+        let name = bridge.nav_key(page)
+        shots.push(Shot { name: "$name", page, state: "full", width: 1440.0, height: 900.0 })
+        shots.push(Shot { name: "$name-empty", page, state: "empty", width: 800.0, height: 560.0 })
+        shots.push(Shot { name: "$name-small", page, state: "full", width: 800.0, height: 560.0 })
+    }
+    shots.push(Shot { name: "loading", page: .Overview, state: "loading", width: 800.0, height: 560.0 })
+    shots.push(Shot { name: "error", page: .Overview, state: "error", width: 800.0, height: 560.0 })
+    shots.push(Shot { name: "error-settings", page: .Settings, state: "error", width: 800.0, height: 560.0 })
+    shots.push(Shot { name: "refused-settings", page: .Settings, state: "refused", width: 800.0, height: 560.0 })
+    shots.push(Shot { name: "theme-menu", page: .Settings, state: "menu", width: 800.0, height: 560.0 })
+    shots
+}
+
+priv fn sample(state: str) -> protocol.State {
+    let settings = protocol.default_settings()
+    if state == "empty" {
+        return protocol.State { account: .None, providers: [], models: [], apps: [], connectors: [], settings }
+    }
+    protocol.State {
+        account: .Some(protocol.Account { name: "Sample User" })
+        providers: [protocol.Provider { name: "Example AI", ready: true }, protocol.Provider { name: "Sample Cloud", ready: false }]
+        models: [protocol.Model { name: "sample-model 7B", detail: "Example graphics card · about 1 USD/h", running: true }, protocol.Model { name: "sample-model with a rather long name that has to wrap somewhere", detail: "This computer · free", running: false }]
+        apps: [protocol.App { name: "BloodExample", connected: true }, protocol.App { name: "BloodSample", connected: false }]
+        connectors: [protocol.Connector { name: "Example files", on: true }, protocol.Connector { name: "sample-skill", on: false }]
+        settings
+    }
+}
+
+priv fn app_of(s: Shot, german: bool, light: bool) -> bridge.App {
+    let settings = protocol.default_settings()
+    settings.language = if german { .German } else { .English }
+    settings.mode = if light { .Light } else { .Dark }
+    let app = bridge.App { page: s.page, settings, still: true, menu: s.state == "menu", save_failed: s.state == "refused" }
+    if s.state == "error" {
+        app.error = .Some(.CannotStart)
+    } else if s.state != "loading" {
+        app.data = .Some(sample(s.state))
+    }
+    app
+}
+
+priv fn shoot(s: Shot, german: bool, light: bool, name: str, folder: Option<str>) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let app = app_of(s, german, light)
+    let sh = ui.Window.open(s.width, s.height, "BloodBridge", bridge.native_theme(light), .Headless { scale: .Scale1x })
+    if !sh.is_open() { std.sys.Stdio.eprintln("$name: no picture without a window"); return false }
+    defer sh.close()
+    bridge.load_fonts(mut sh, theme.find(app.settings.theme).design.fonts)
+    let w = ui.Scene.open<bridge.Msg>(1024, s.width, s.height)
+    for _round in 0..4u64 {
+        w.invalidate()
+        let kind = w.step_host_with(app, mut sh, bridge.draw)
+        let _ = sh.present_offscreen(mut w, kind, false)
+        if w.rect_of(bridge.theme_button_id()) is .Some(at) { app.menu_at = at }
+    }
+    let found = ui.lint_layout(w, ui.LayoutLintConfig { theme: bridge.native_theme(light) })
+    for f in found { std.sys.Stdio.eprintln("$name: ${f.rule.slug()}: ${f.detail} at ${f.rect.x.to_i64()},${f.rect.y.to_i64()} ${f.rect.w.to_i64()}x${f.rect.h.to_i64()}") }
+    if folder is .Some(dir) && !write_picture(mut sh, "$dir/$name.ppm") {
+        std.sys.Stdio.eprintln("$name: cannot write the picture")
+        return false
+    }
+    found.is_empty()
+}
+
+priv fn write_picture(mut sh: ui.Window, path: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let size = sh.pixel_size()
+    let total = size.byte_len()
+    let px = std.buf.filled<u8>(total, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut px, 0u64, total)
+    if sh.read_pixels(mut dst) == 0 { return false }
+    let out = std.bytes.Bytes.with_capacity(total)
+    out.push_str("P6\n${size.w} ${size.h}\n255\n")
+    // The pixels come as blue, green, red, alpha.
+    for i in 0..total / 4 {
+        out.push_byte(px.get(i * 4 + 2))
+        out.push_byte(px.get(i * 4 + 1))
+        out.push_byte(px.get(i * 4))
+    }
+    try {
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

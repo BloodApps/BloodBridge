@@ -362,6 +362,17 @@ for round in $(seq 5); do
 done
 check "8 clients replacing an older service are all answered, 5 times" test "$all" -eq 1
 
+# A service that closes every connection late: the client gives up after about 5 seconds in all,
+# not after as many tries as fit.
+"$ctl" linger 2500 >"$work/linger.log" 2>&1 &
+pid=$!
+await grep -q listening "$work/linger.log"
+SECONDS=0
+check "a service that keeps closing late gets NoAnswer" refused "NoAnswer" state "$bridged"
+check "after about 5 seconds" test "$SECONDS" -le 9
+{ kill -KILL "$pid"; wait "$pid"; } 2>/dev/null
+rm -f "$sock"
+
 # --- The length of the socket path ---
 # 102 bytes are the most: the folder, "/bloodbridge/hub.sock" (21) and nothing more.
 pad=$((81 - ${#work} - 1))

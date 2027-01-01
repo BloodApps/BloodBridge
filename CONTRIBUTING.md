@@ -14,9 +14,10 @@ Thank you for helping. Contributions are released under the [MIT license](LICENS
 You need:
 
 - Linux on an x86-64 processor with AVX2
-- Bash and `curl`
-- Clang 16 or newer. Set `BLOOD_CC` if it is not the `clang` on your `PATH`.
+- Bash, `curl`, Git and `unzip`
+- Clang 19 or newer with lld, a Vulkan driver and the development packages of the window: [the list per distribution](https://github.com/BloodApps/BloodTheme/blob/main/docs/window.md#1-install-what-your-system-needs). If your Clang 19 is not found as `clang` or `clang-19`, set `BLOOD_WINDOW_CC`.
 - Perl, for the Git hooks
+- `xvfb-run` and `xdotool`, optional, for the check of the built window
 
 Once per clone, install the hooks that look for private data and check commit messages:
 
@@ -24,7 +25,7 @@ Once per clone, install the hooks that look for private data and check commit me
 sh .githooks/install.sh
 ```
 
-You do not need to install Blood. `./setup.sh` downloads the version named in `workspace.blood` into `build/`, checks its checksum and prints its folder. To call `blood` yourself:
+`check.sh` fetches the window library of [BloodTheme](https://github.com/BloodApps/BloodTheme) into `build/` with `get-library.sh`. You do not need to install Blood. `./setup.sh` downloads the version named in `workspace.blood` into `build/`, checks its checksum and prints its folder. To call `blood` yourself:
 
 ```sh
 export PATH="$(./setup.sh):$PATH"

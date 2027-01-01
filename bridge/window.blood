@@ -1,0 +1,115 @@
+/// The real window: fonts, the event loop and the worker that talks to the service.
+namespace bridge
+
+priv const START_WIDE: f32 = 1100.0
+priv const START_HIGH: f32 = 720.0
+priv const MIN_WIDE: f32 = 800.0
+priv const MIN_HIGH: f32 = 560.0
+// How long the window waits for input before it looks for news of the worker.
+priv const WAIT_MS: u64 = 50
+
+/// Loads the fonts of a theme from the folder `fonts` next to the program, or the system's fonts.
+pub fn load_fonts(mut sh: ui.Window, fonts: theme.Fonts) needs { ui.WindowHost, std.sys.Fs } {
+    let folder = "${program_folder()}/fonts"
+    load_font(mut sh, TEXT_FACE, folder, fonts.text)
+    load_font(mut sh, STRONG_FACE, folder, fonts.small_heading)
+    load_font(mut sh, CODE_FACE, folder, fonts.code)
+}
+
+priv fn load_font(mut sh: ui.Window, face: u8, folder: str, f: theme.Font) needs { ui.WindowHost } {
+    if !sh.font(face, "$folder/${f.file}", ui.FACE_REGULAR) { let _ = sh.font(face, f.system, ui.FACE_REGULAR) }
+}
+
+/// The colours of `ui` itself, for what the window does not style.
+pub fn native_theme(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
+
+/// Opens the window and keeps it until it is closed. The service goes on.
+pub fn run_window() -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let app = App {
+        german_system: german_system(std.sys.Env.var("LC_ALL"), std.sys.Env.var("LC_MESSAGES"), std.sys.Env.var("LANG")),
+    }
+    let sh = ui.Window.open(START_WIDE, START_HIGH, "BloodBridge", native_theme(app.light()), .Standard { min_w_pt: MIN_WIDE, min_h_pt: MIN_HIGH })
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("bloodbridge: cannot open a window. On Linux this needs Vulkan and Wayland or X11.")
+        return 2
+    }
+    app.own_frame = sh.frame(.Own)
+    let asks: std.sync.Channel<bridge.Ask> = std.sync.Channel.new(16)
+    let answers: std.sync.Channel<bridge.Answer> = std.sync.Channel.new(64)
+    let env = std.sys.Env.snapshot()
+    scope {
+        let task = fork { worker(asks, answers, env) }
+        events(mut sh, mut app, asks, answers)
+        // The window goes at once. The worker then sends the changes that still wait, and ends.
+        sh.close()
+        // Nobody reads the answers any more, so the worker must not wait for room for one.
+        answers.close()
+        for ask in move app.last_asks() { let _ = asks.send(move ask) }
+        asks.close()
+        let _ = task.join()
+    }
+    asks.release()
+    answers.release()
+    0
+}
+
+priv fn events(mut sh: ui.Window, mut app: bridge.App, asks: std.sync.Channel<bridge.Ask>, answers: std.sync.Channel<bridge.Answer>) needs { ui.WindowHost, std.sys.Fs } {
+    let w = ui.Scene.open<bridge.Msg>(1024, START_WIDE, START_HIGH)
+    let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, empty)
+    let loaded = ""
+    let light = app.light()
+    let open = true
+    while open {
+        if app.settings.theme != loaded {
+            loaded = app.settings.theme.clone()
+            load_fonts(mut sh, theme.find(loaded).design.fonts)
+            w.invalidate()
+        }
+        if app.light() != light {
+            light = app.light()
+            let _ = sh.set_theme(native_theme(light))
+            w.invalidate()
+        }
+        let kind = w.step_host_with(app, mut sh, draw)
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+            sh.poll_inputs_with(WAIT_MS, mut into, mut w, mut app, ui.OutlineText {}, draw, update)
+        }
+        if app.window_op is .Some(op) {
+            app.window_op = .None
+            match op {
+                .Drag => { let _ = sh.frame(.Move) }
+                .Minimize => { let _ = sh.frame(.Minimize) }
+                .Maximize => { let _ = sh.frame(.ToggleMaximize) }
+                .Close => open = false,
+                .ToggleLeft | .ToggleRight => {}
+            }
+        }
+        let maximized = sh.frame(.IsMaximized)
+        if maximized != app.maximized {
+            app.maximized = maximized
+            w.invalidate()
+        }
+        // Where the theme button is now, for its menu.
+        if w.rect_of(theme_button_id()) is .Some(at) && at != app.menu_at {
+            app.menu_at = at
+            if app.menu { w.invalidate() }
+        }
+        while answers.try_recv() is .Ok(answer) {
+            if app.hear(move answer) { w.invalidate() }
+        }
+        if app.asks.len() > 0 {
+            for ask in move std.mem.take(mut app.asks) {
+                // An ask that finds no room stays for the next round.
+                if asks.try_send(move ask) is .Err(refused) {
+                    match move refused {
+                        .Full { item } => app.asks.push(move item),
+                        .Closed { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+}

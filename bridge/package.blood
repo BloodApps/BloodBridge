@@ -1,6 +1,15 @@
 Package {
     name: "bridge"
     entry: "bridge.main"
-    // Only writes to the terminal.
-    caps: [.Stdio]
+    // The terminal, the locale, the own folder and the theme fonts in it, tasks, the socket of the
+    // service and starting programs (the service, and `gdbus` to ask for the dark or light setting).
+    caps: [.Env, .Fs, .Net, .Process, .Scheduler, .Stdio, .Clock]
+    deps: [
+        Dep { name: "client", caps: [.Env, .Net, .Process, .Scheduler, .Clock] }
+        Dep { name: "protocol", caps: [.Net] }
+        Dep { name: "theme" }
+        Dep { name: "controls", allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
 }

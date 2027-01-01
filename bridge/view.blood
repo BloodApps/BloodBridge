@@ -1,0 +1,175 @@
+/// The window: the sidebar, the title bar and the page.
+namespace bridge
+
+priv const SIDE_WIDE: f32 = 240.0
+priv const HEAD_HIGH: f32 = 52.0
+/// The widest the content of a page gets.
+priv const PAGE_WIDE: f32 = 812.0
+priv const PAGE_EDGE: f32 = 24.0
+priv const NAV_HIGH: f32 = 36.0
+
+/// The `ui` id of the root, which holds the menu.
+pub fn root_id() -> ui.Id { ui.Id.root().child("root") }
+
+/// The `ui` id of the button that opens the menu of the themes.
+pub fn theme_button_id() -> ui.Id {
+    page_id().child("look").child("room").child("theme").child("control").child("action")
+}
+
+priv fn page_id() -> ui.Id { root_id().child("frame").child("main").child("body").child("across").child("page") }
+
+/// The key of the place of `page`.
+pub fn nav_key(page: bridge.Page) -> str {
+    match page {
+        .Overview => "overview",
+        .Accounts => "accounts",
+        .Models => "models",
+        .Apps => "apps",
+        .Connectors => "connectors",
+        .Settings => "settings",
+    }
+}
+
+priv fn nav_sign(page: bridge.Page) -> bridge.Sign {
+    match page {
+        .Overview => .Home,
+        .Accounts => .Key,
+        .Models => .Drop,
+        .Apps => .Apps,
+        .Connectors => .Plug,
+        .Settings => .Gear,
+    }
+}
+
+/// Draws the whole window.
+pub fn draw(s: bridge.App, mut v: ui.View<bridge.Msg>) {
+    let look = s.look()
+    let p = look.p
+    let lang = s.lang()
+    let width = v.width()
+    let height = v.height()
+    let line = look.d.line_width.to_f32()
+    let main_wide = std.f32.max(width - SIDE_WIDE - line, 200.0)
+    let back = v.style(ui.Style { bg: .Some(ink(p.bg)) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
+        v.row("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            sidebar(mut v, s, look, height)
+            let edge = v.style(ui.Style { bg: .Some(ink(p.line)) })
+            v.col("edge", ui.Box { w: .Fixed(line), h: .Fixed(height), style: edge }) { mut v => v.decorative() }
+            v.col("main", ui.Box { w: .Fixed(main_wide), h: .Fixed(height) }) { mut v =>
+                head(mut v, s, look, main_wide)
+                v.scroll("body", ui.Box { w: .Fixed(main_wide), h: .Fixed(std.f32.max(height - HEAD_HIGH, 1.0)) }) { mut v =>
+                    v.col("across", ui.Box { w: .Fixed(main_wide), h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+                        let inside = std.f32.min(PAGE_WIDE, main_wide - PAGE_EDGE * 2.0)
+                        v.col("page", ui.Box { w: .Fixed(inside), h: .Hug, gap: 12.0 }) { mut v =>
+                            page(mut v, s, look, lang, inside)
+                        }
+                    }
+                }
+            }
+        }
+        if s.menu {
+            let all = theme.all()
+            let chosen = theme_place(s.settings.theme)
+            let choices: Vec<controls.Choice> = []
+            for i in 0..all.len() { choices.push(controls.Choice { label: all[i].name.clone(), on: .Some(i == chosen) }) }
+            controls.choice_menu(mut v, "menu", tr(lang, .Theme), choices, look, s.menu_at, ui.Size { w: width, h: height }) { move action => .ThemeChoice { action } }
+        }
+    }
+}
+
+priv fn sidebar(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.Look, height: f32) {
+    let p = look.p
+    let lang = s.lang()
+    let style = v.style(ui.Style { bg: .Some(ink(p.side)), clip_children: true })
+    v.col("side", ui.Box { w: .Fixed(SIDE_WIDE), h: .Fixed(height), style }) { mut v =>
+        v.row("brand", ui.Box { w: .Fixed(SIDE_WIDE), h: .Fixed(HEAD_HIGH), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.on_drag({ ev => if ev.kind == .Start { .Some(bridge.Msg.Window { action: .Drag }) } else { .None } })
+            controls.window_title_tall(mut v, "title", "BloodBridge", look, SIDE_WIDE - 16.0)
+        }
+        v.col("nav", ui.Box { w: .Fixed(SIDE_WIDE), h: .Hug, gap: 2.0, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
+            for page in pages() {
+                nav_line(mut v, page, s.page == page, tr(lang, page_title(page)), look, SIDE_WIDE - 20.0)
+            }
+        }
+        if s.data is .Some(data) && data.account is .Some(account) {
+            let room = height - HEAD_HIGH - 8.0 - (NAV_HIGH + 2.0) * 6.0 - 60.0
+            v.spacer("room", .Fixed(1.0), .Fixed(std.f32.max(room, 8.0)))
+            account_line(mut v, account.name, lang, look)
+        }
+    }
+}
+
+priv fn nav_line(mut v: ui.View<bridge.Msg>, page: bridge.Page, chosen: bool, label: str, look: controls.Look, width: f32) {
+    let p = look.p
+    let colour = if chosen { p.side_text } else { p.side_quiet }
+    let marked = ink(p.side).mix_srgb(ink(p.side_text), 0.07)
+    v.stack(nav_key(page), ui.Box { w: .Fixed(width), h: .Fixed(NAV_HIGH) }) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(if chosen { marked } else { ui.Color.clear() })
+            hover_bg: .Some(marked)
+            pressed_bg: .Some(ink(p.side).mix_srgb(ink(p.side_text), 0.12))
+            border_w: look.d.line_width.to_f32()
+            // The chosen place has a frame, so that colour is not the only sign of it.
+            border: .Some(if chosen { ink(p.side_quiet).with_alpha(0.35) } else { ui.Color.clear() })
+            pressed_border: .Some(ink(p.side_text))
+            radius: look.d.corners.medium.to_f32()
+            pad: ui.Insets.zero()
+            focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", "", .Fill, .Fill, style, bridge.Msg.Go { page })
+        v.describe_label(label)
+        v.describe_switch(chosen)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.decorative()
+            sign(mut v, "sign", nav_sign(page), 17.0, ink(colour))
+            write(mut v, "label", label, font(if chosen { look.strong } else { look.text }, look.d.text_size.body), colour)
+        }
+    }
+}
+
+priv fn account_line(mut v: ui.View<bridge.Msg>, name: str, lang: bridge.Lang, look: controls.Look) {
+    let p = look.p
+    v.row("account", ui.Box { w: .Fixed(SIDE_WIDE), h: .Hug, min_h: 52.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(18.0, 6.0) }) { mut v =>
+        let round = v.style(ui.Style { bg: .Some(ink(p.side).mix_srgb(ink(p.side_text), 0.08)), radius: std.f32.min(look.d.corners.round.to_f32(), 15.0) })
+        v.col("initial", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: round }) { mut v =>
+            v.decorative()
+            let letter = ""
+            for c in name.chars() {
+                letter = name[0..utf8_len(c)].clone()
+                break
+            }
+            write(mut v, "letter", letter, font(look.strong, look.d.text_size.small), p.side_text)
+        }
+        v.col("words", ui.Box { w: .Fixed(SIDE_WIDE - 76.0), h: .Hug }) { mut v =>
+            write(mut v, "kind", tr(lang, .BloodAccount), font(look.text, look.d.text_size.small), p.side_quiet)
+            write(mut v, "name", name, font(look.strong, look.d.text_size.small), p.side_text)
+        }
+    }
+}
+
+// How many bytes the character has.
+priv fn utf8_len(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+// The title of the page, which also drags the window, and the window buttons.
+priv fn head(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.Look, width: f32) {
+    let p = look.p
+    let lang = s.lang()
+    let line = look.d.line_width.to_f32()
+    let buttons = if s.own_frame { controls.WINDOW_BUTTON_WIDTH * 3.0 } else { 0.0 }
+    v.row("head", ui.Box { w: .Fixed(width), h: .Fixed(HEAD_HIGH) }) { mut v =>
+        v.col("drag", ui.Box { w: .Fixed(width - buttons), h: .Fixed(HEAD_HIGH) }) { mut v =>
+            v.on_drag({ ev => if ev.kind == .Start { .Some(bridge.Msg.Window { action: .Drag }) } else { .None } })
+            v.row("title", ui.Box { w: .Fill, h: .Fixed(HEAD_HIGH - line), align: .Center, pad: ui.Insets.xy(PAGE_EDGE, 0.0) }) { mut v =>
+                write(mut v, "text", tr(lang, page_title(s.page)), font(look.strong, look.d.text_size.h3), p.text)
+                v.describe_heading()
+            }
+            rule(mut v, "edge", width - buttons, look)
+        }
+        if s.own_frame {
+            let bar = controls.WindowBar { tall: true, maximized: s.maximized }
+            let words = controls.WindowWords { minimize: tr(lang, .Minimize), maximize: tr(lang, .Maximize), restore: tr(lang, .Restore), close: tr(lang, .Close) }
+            controls.window_bar(mut v, "window", bar, words, look, buttons) { move action => .Window { action } }
+        }
+    }
+}

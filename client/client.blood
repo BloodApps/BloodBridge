@@ -23,8 +23,11 @@ pub enum ClientError {
     Refused { reason: str },
 }
 
-priv const TIMEOUT_MS: i64 = 3000
-priv const TRIES: u64 = 250
+// The time a whole call has, on the monotonic clock. Only starting the service can outlast it.
+priv const DEADLINE_NS: u64 = 5000000000
+// The time one connection has, and the least it gets when the deadline is close.
+priv const TIMEOUT_MS: u64 = 3000
+priv const LEAST_MS: u64 = 500
 priv const PAUSE_MS: i64 = 20
 // Tries without a service after which the program is started again.
 priv const RESTART_TRIES: u64 = 50
@@ -53,6 +56,13 @@ priv fn socket() -> str needs { std.sys.Env } fails { ClientError } {
     protocol.socket_path(runtime)
 }
 
+// How long the next connection may take, for a call that ends at `end`.
+priv fn limit_ms(end: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let left = if now < end { (end - now) / 1000000 } else { 0 }
+    std.num.clamp(left, LEAST_MS, TIMEOUT_MS)
+}
+
 // Connects, checks who listens, then sends one request and reads the answer.
 priv fn converse(path: str, text: str) -> Exchange needs { std.sys.Unix, std.sys.Net } fails { protocol.FrameError, std.sys.IoError, std.Malformed } {
     let fd = std.sys.Unix.connect(path)?
@@ -66,10 +76,10 @@ priv fn converse(path: str, text: str) -> Exchange needs { std.sys.Unix, std.sys
     .Answered { text: reply.to_str_range(0, reply.len())? }
 }
 
-priv fn exchange(path: str, move request: protocol.Request) -> Exchange needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } {
+priv fn exchange(path: str, move request: protocol.Request, limit: u64) -> Exchange needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } {
     let text = std.json.encode(protocol.Ask { protocol: protocol.VERSION, request })
     try {
-        with_timeout(std.time.millis(TIMEOUT_MS)) { converse(path, text)? }
+        with_timeout(std.time.millis(limit.to_i64())) { converse(path, text)? }
     } catch {
         std.sys.IoError { kind, .. } => match kind {
             // 111 = ECONNREFUSED
@@ -135,21 +145,22 @@ priv fn start(program: str) needs { std.sys.Process } fails { ClientError } {
 
 // Ends the service that listens on `path` and waits until it no longer answers. False if none
 // was running.
-priv fn stop_at(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ClientError } {
-    if exchange_is_over(path) { return false }
-    if !request_stop(path)? && !exchange_is_over(path) { fail .NoAnswer }
+priv fn stop_at(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks, std.sys.Clock } fails { ClientError } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    if exchange_is_over(path, limit_ms(end)) { return false }
+    if !request_stop(path, limit_ms(end))? && !exchange_is_over(path, limit_ms(end)) { fail .NoAnswer }
     // A service may answer before it has removed its socket.
-    for i in 0u64..TRIES {
-        if exchange_is_over(path) { return true }
+    while std.sys.Clock.now() < end {
+        if exchange_is_over(path, limit_ms(end)) { return true }
         std.tasks.sleep(std.time.millis(PAUSE_MS)) ?? ()
     }
     fail .NoAnswer
 }
 
 // Whether nobody listens on `path`, found without sending anything.
-priv fn exchange_is_over(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } {
+priv fn exchange_is_over(path: str, limit: u64) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } {
     try {
-        with_timeout(std.time.millis(TIMEOUT_MS)) {
+        with_timeout(std.time.millis(limit.to_i64())) {
             let fd = std.sys.Unix.connect(path)?
             std.sys.Net.close_quiet(move fd)
         }
@@ -163,14 +174,16 @@ priv fn exchange_is_over(path: str) -> bool needs { std.sys.Unix, std.sys.Net, s
 // Sends a request that is answered with the state, within one deadline of about 5 seconds.
 // Starts `program` if no service runs, and again if none listens after a while. Repeats a request
 // whose connection was closed. An older service is told to stop, and `program` takes its place.
-priv fn state_request(program: str, request: protocol.Request) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { ClientError } {
+priv fn state_request(program: str, request: protocol.Request) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks, std.sys.Clock } fails { ClientError } {
     let path = socket()?
     let next_start: u64 = 0
     let replaced = false
     let started_since = false
     let closed = false
-    for i in 0u64..TRIES {
-        match exchange(path, request.clone()) {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    let i: u64 = 0
+    while std.sys.Clock.now() < end {
+        match exchange(path, request.clone(), limit_ms(end)) {
             .Answered { text } => {
                 let older = try {
                     return match read_reply(text)? {
@@ -192,7 +205,7 @@ priv fn state_request(program: str, request: protocol.Request) -> protocol.State
                     ClientError.NoAnswer => fail .NoAnswer,
                     ClientError.Refused { reason } => fail .Refused { reason },
                 }
-                if older && request_stop(path)? {
+                if older && request_stop(path, limit_ms(end))? {
                     replaced = true
                     started_since = false
                     next_start = i + 1
@@ -211,6 +224,7 @@ priv fn state_request(program: str, request: protocol.Request) -> protocol.State
             .Broken => fail .NoAnswer,
         }
         std.tasks.sleep(std.time.millis(PAUSE_MS)) ?? ()
+        i += 1
     }
     if closed { fail .NoAnswer }
     fail .CannotStart
@@ -218,8 +232,8 @@ priv fn state_request(program: str, request: protocol.Request) -> protocol.State
 
 // Tells the service on `path` to stop. True once it has agreed or nobody listens; false if the
 // connection was closed first.
-priv fn request_stop(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ClientError } {
-    match exchange(path, .Stop) {
+priv fn request_stop(path: str, limit: u64) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ClientError } {
+    match exchange(path, .Stop, limit) {
         .NotRunning => true,
         .Foreign => fail .UnsafeServer,
         .Lost => false,
@@ -242,7 +256,7 @@ priv fn request_stop(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.t
 /// in it when it ends first. A running service that is older than this client is stopped and
 /// `program` is started in its place. A request whose connection is closed is sent again. Takes
 /// up to about 5 seconds when the service has to start.
-pub fn state(program: str) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { ClientError } {
+pub fn state(program: str) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks, std.sys.Clock } fails { ClientError } {
     state_request(program, .State)?
 }
 
@@ -251,14 +265,14 @@ pub fn state(program: str) -> protocol.State needs { std.sys.Env, std.sys.Unix, 
 ///
 /// Fails `Refused` if the theme id is not 1 to 64 bytes of lower-case letters, digits and `-`, or
 /// if the service cannot save the settings.
-pub fn set_settings(program: str, settings: protocol.Settings) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { ClientError } {
+pub fn set_settings(program: str, settings: protocol.Settings) -> protocol.State needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Process, std.tasks.Tasks, std.sys.Clock } fails { ClientError } {
     state_request(program, .SetSettings { settings: settings.clone() })?
 }
 
 /// Ends the service of this user and returns `true`, or `false` if none was running.
 ///
 /// Never starts one. Returns once nobody listens on the socket; the process may take a moment
-/// longer to end.
-pub fn stop() -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { ClientError } {
+/// longer to end. Gives up with `NoAnswer` after about 5 seconds.
+pub fn stop() -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.tasks.Tasks, std.sys.Clock } fails { ClientError } {
     stop_at(socket()?)?
 }

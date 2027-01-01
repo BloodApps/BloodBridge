@@ -1,0 +1,235 @@
+/// The pages. Each shows only what the state of the service holds.
+namespace bridge
+
+/// Draws the page in use, or what stands for it while the service does not answer.
+pub fn page(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.Look, lang: bridge.Lang, width: f32) {
+    // The settings page stays, with the choices only once they are known.
+    if s.page == .Settings {
+        settings_page(mut v, s, look, lang, width)
+        return
+    }
+    if s.error is .Some(e) {
+        failed(mut v, e, look, lang, width)
+        return
+    }
+    let .Some(data) = s.data else {
+        empty_card(mut v, "loading", tr(lang, .Connecting), width, look)
+        v.describe_live_polite()
+        return
+    }
+    match s.page {
+        .Overview => overview(mut v, data, look, lang, width),
+        .Accounts => accounts(mut v, data, look, lang, width),
+        .Models => models(mut v, data, look, lang, width),
+        .Apps => apps(mut v, data, look, lang, width),
+        .Connectors => connectors(mut v, data, look, lang, width),
+        .Settings => {}
+    }
+}
+
+priv fn failed(mut v: ui.View<bridge.Msg>, e: client.ClientError, look: controls.Look, lang: bridge.Lang, width: f32) {
+    let p = look.p
+    let place = card_box(mut v, width, look)
+    let inside = card_inside(width, look)
+    v.col("failed", place) { mut v =>
+        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 10.0, pad: ui.Insets.all(ROW_EDGE) }) { mut v =>
+            write(mut v, "title", tr(lang, .Unreachable), font(look.strong, look.d.text_size.body), p.text)
+            v.describe_heading()
+            write(mut v, "why", error_text(e, lang == .German), font(look.text, look.d.text_size.body), p.quiet)
+            button(mut v, "retry", tr(lang, .Retry), true, look, bridge.Msg.Retry)
+        }
+    }
+}
+
+priv fn overview(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
+    let (ready, connected, running): (u64, u64, u64) = (0, 0, 0)
+    for x in data.providers { if x.ready { ready += 1 } }
+    for x in data.apps { if x.connected { connected += 1 } }
+    for x in data.models { if x.running { running += 1 } }
+    let third = std.f32.floor((width - 24.0) / 3.0)
+    v.row("numbers", ui.Box { w: .Fixed(width), h: .Hug, gap: 12.0 }) { mut v =>
+        number(mut v, "accounts", tr(lang, .Accounts), ready, tr(lang, .ReadyNote), third, look)
+        number(mut v, "apps", tr(lang, .Apps), connected, tr(lang, .ConnectedNote), third, look)
+        number(mut v, "models", tr(lang, .Models), running, tr(lang, .RunningNote), third, look)
+    }
+    caption(mut v, "caption", tr(lang, .Apps), look)
+    app_list(mut v, data, look, lang, width)
+}
+
+priv fn number(mut v: ui.View<bridge.Msg>, key: str, label: str, count: u64, note: str, width: f32, look: controls.Look) {
+    let p = look.p
+    let place = card_box(mut v, width, look)
+    let inside = card_inside(width, look)
+    v.col(key, place) { mut v =>
+        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 4.0, pad: ui.Insets.all(ROW_EDGE) }) { mut v =>
+            let small = font(look.text, look.d.text_size.small)
+            write(mut v, "label", label, small, p.quiet)
+            write(mut v, "count", "$count", font(look.strong, look.d.text_size.h1), p.text)
+            write(mut v, "note", note, small, p.quiet)
+        }
+    }
+}
+
+priv fn accounts(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
+    if data.providers.is_empty() {
+        empty_card(mut v, "none", tr(lang, .NoAccounts), width, look)
+        return
+    }
+    let place = card_box(mut v, width, look)
+    let inside = card_inside(width, look)
+    v.col("list", place) { mut v =>
+        for i in 0..data.providers.len() {
+            let x = data.providers[i]
+            let badge = bridge.Badge { text: tr(lang, if x.ready { bridge.Text.Ready } else { bridge.Text.NotReady }), good: x.ready }
+            row(mut v, i, .Key, x.name, "", badge, inside, look)
+        }
+    }
+}
+
+priv fn models(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
+    if data.models.is_empty() {
+        empty_card(mut v, "none", tr(lang, .NoModels), width, look)
+    } else {
+        let place = card_box(mut v, width, look)
+        let inside = card_inside(width, look)
+        v.col("list", place) { mut v =>
+            for i in 0..data.models.len() {
+                let x = data.models[i]
+                let badge = bridge.Badge { text: tr(lang, if x.running { bridge.Text.Running } else { bridge.Text.Off }), good: x.running }
+                row(mut v, i, .Drop, x.name, x.detail, badge, inside, look)
+            }
+        }
+    }
+    write(mut v, "hint", tr(lang, .ModelsHint), font(look.text, look.d.text_size.small), look.p.quiet)
+}
+
+priv fn apps(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
+    app_list(mut v, data, look, lang, width)
+}
+
+priv fn app_list(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
+    if data.apps.is_empty() {
+        empty_card(mut v, "none", tr(lang, .NoApps), width, look)
+        return
+    }
+    let place = card_box(mut v, width, look)
+    let inside = card_inside(width, look)
+    v.col("list", place) { mut v =>
+        for i in 0..data.apps.len() {
+            let x = data.apps[i]
+            let badge = bridge.Badge { text: tr(lang, if x.connected { bridge.Text.Connected } else { bridge.Text.Off }), good: x.connected }
+            row(mut v, i, .Apps, x.name, "", badge, inside, look)
+        }
+    }
+}
+
+priv fn connectors(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
+    if data.connectors.is_empty() {
+        empty_card(mut v, "none", tr(lang, .NoConnectors), width, look)
+        return
+    }
+    let place = card_box(mut v, width, look)
+    let inside = card_inside(width, look)
+    v.col("list", place) { mut v =>
+        for i in 0..data.connectors.len() {
+            let x = data.connectors[i]
+            let badge = bridge.Badge { text: tr(lang, if x.on { bridge.Text.On } else { bridge.Text.Off }), good: x.on }
+            row(mut v, i, .Plug, x.name, "", badge, inside, look)
+        }
+    }
+}
+
+priv const CHOICE_WIDE: f32 = 270.0
+priv const LINE_HIGH: f32 = 48.0
+
+priv fn settings_page(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.Look, lang: bridge.Lang, width: f32) {
+    let p = look.p
+    if s.data is .Some(data) {
+        section(mut v, "account", tr(lang, .Account), width, look) { mut v, inside =>
+            let (name, sub): (str, str) = match data.account {
+                .Some(a) => (a.name.clone(), tr(lang, .AccountSub)),
+                .None => (tr(lang, .NotSignedIn), ""),
+            }
+            v.col("who", ui.Box { w: .Fixed(inside), h: .Hug }) { mut v =>
+                write(mut v, "name", name, font(look.strong, look.d.text_size.body), p.text)
+                if !sub.is_empty() { write(mut v, "sub", sub, font(look.text, look.d.text_size.small), p.quiet) }
+            }
+        }
+        section(mut v, "look", tr(lang, .Appearance), width, look) { mut v, inside =>
+            setting(mut v, "theme", tr(lang, .Theme), inside, look) { mut v => theme_button(mut v, s, look) }
+            setting(mut v, "mode", tr(lang, .Mode), inside, look) { mut v =>
+                let chosen: u64 = match s.settings.mode { .System => 0, .Light => 1, .Dark => 2 }
+                controls.segmented(mut v, "control", [tr(lang, .System), tr(lang, .Light), tr(lang, .Dark)], chosen, look, CHOICE_WIDE) { at => .ModeChoice { at } }
+            }
+            setting(mut v, "language", tr(lang, .Language), inside, look) { mut v =>
+                let chosen: u64 = match s.settings.language { .System => 0, .German => 1, .English => 2 }
+                controls.segmented(mut v, "control", [tr(lang, .System), tr(lang, .German), tr(lang, .English)], chosen, look, CHOICE_WIDE) { at => .LanguageChoice { at } }
+            }
+            if s.save_failed {
+                write(mut v, "not-saved", tr(lang, .NotSaved), font(look.text, look.d.text_size.body), p.text)
+                v.describe_live_polite()
+            }
+        }
+    }
+    section(mut v, "service", tr(lang, .Service), width, look) { mut v, inside =>
+        let which: bridge.Text = if s.error is .Some(_) { .ServiceUnreachable }
+            else if s.data is .Some(_) { .ServiceRunning }
+            else { .ServiceConnecting }
+        v.col("state", ui.Box { w: .Fixed(inside), h: .Hug, gap: 10.0 }) { mut v =>
+            write(mut v, "text", tr(lang, which), font(look.text, look.d.text_size.body), p.quiet)
+            if s.error is .Some(e) {
+                write(mut v, "why", error_text(e, lang == .German), font(look.text, look.d.text_size.body), p.quiet)
+                button(mut v, "retry", tr(lang, .Retry), true, look, bridge.Msg.Retry)
+            }
+        }
+    }
+}
+
+// A card with a heading.
+priv fn section(mut v: ui.View<bridge.Msg>, key: str, title: str, width: f32, look: controls.Look, body: |mut ui.View<bridge.Msg>, f32| -> ()) {
+    let place = card_box(mut v, width, look)
+    let inside = card_inside(width, look)
+    v.col(key, place) { mut v =>
+        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 8.0, pad: ui.Insets.all(ROW_EDGE) }) { mut v =>
+            write(mut v, "title", title, font(look.strong, look.d.text_size.large), look.p.text)
+            v.describe_heading()
+            body(mut v, inside - ROW_EDGE * 2.0)
+        }
+    }
+}
+
+// A name on the left, its control on the right.
+priv fn setting(mut v: ui.View<bridge.Msg>, key: str, name: str, width: f32, look: controls.Look, control: |mut ui.View<bridge.Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed(width), h: .Hug, min_h: LINE_HIGH, align: .Center, justify: .SpaceBetween }) { mut v =>
+        write(mut v, "name", name, font(look.strong, look.d.text_size.body), look.p.text)
+        control(mut v)
+    }
+}
+
+priv fn theme_button(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.Look) {
+    let p = look.p
+    let t = theme.find(s.settings.theme)
+    let high = look.d.control_height.to_f32()
+    let f = font(look.text, look.d.text_size.body)
+    let width: f32 = 160.0
+    v.stack("control", ui.Box { w: .Fixed(width), h: .Fixed(high) }) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(ink(p.bg))
+            hover_bg: .Some(ink(p.raised))
+            pressed_bg: .Some(ink(p.raised))
+            border: .Some(ink(p.quiet).with_alpha(0.5))
+            pressed_border: .Some(ink(p.text))
+            border_w: look.d.line_width.to_f32()
+            radius: look.d.corners.medium.to_f32()
+            pad: ui.Insets.zero()
+            focus_for: v.scope_id().child("action")
+        })
+        v.button_box("action", "", .Fill, .Fill, style, bridge.Msg.ThemeMenu)
+        v.describe_label("${tr(s.lang(), .Theme)}, ${t.name}")
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.decorative()
+            write(mut v, "name", t.name, f, p.text)
+            controls.icon(mut v, "sign", .Down, 16.0, ink(p.quiet))
+        }
+    }
+}
