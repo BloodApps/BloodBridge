@@ -1,8 +1,8 @@
 # Keyring and local sockets from Blood
 
 How the BloodBridge background service can keep secrets and talk to apps on Linux. These are the
-findings of [issue #6](https://github.com/BloodApps/BloodBridge/issues/6), not a description of
-the app, which is not built yet.
+findings of [issue #6](https://github.com/BloodApps/BloodBridge/issues/6). What the service does
+today is in [service.md](service.md); it keeps no secrets yet.
 
 Both work in Blood without C code of our own. Tried with the probes in [`probes/`](../probes) on
 Ubuntu 24.04 in a container, with Blood 0.0.26 and 0.0.30, gnome-keyring 46.1 and
