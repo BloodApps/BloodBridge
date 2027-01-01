@@ -4,5 +4,5 @@ Workspace {
         "build/deps/abi", "build/deps/color", "build/deps/gpu", "build/deps/motion", "build/deps/ui", "build/deps/ui/authority", "build/deps/ui/doc", "build/deps/ui/handoff", "build/deps/ui/render_plan", "build/deps/ui/tokens",
         "build/deps/theme", "build/deps/controls"]
     // Pins the compiler version. setup.sh reads this line, too.
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
 }
