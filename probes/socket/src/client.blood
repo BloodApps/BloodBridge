@@ -6,13 +6,14 @@ const TIMEOUT_MS: i64 = 5000
 @derive(Copy)
 pub struct ForeignServer {}
 
-fn ask(path: str, text: str) -> str needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { hubprobe.FrameError, std.sys.IoError, std.Malformed, std.tasks.Timeout, ForeignServer } {
+// `foreign` is for the checks only: it skips the check of the server.
+fn ask(path: str, text: str, foreign: bool) -> str needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { hubprobe.FrameError, std.sys.IoError, std.Malformed, std.tasks.Timeout, ForeignServer } {
     let fd = std.sys.Unix.connect(path)?
     defer std.sys.Net.close_quiet(move fd)
     // Before a byte is sent: whoever listens would get the text.
     let server = std.os.UnixPeer.uid(std.sys.Unix.peer(fd)?)
     let .Some(uid) = std.os.current_euid() else { fail ForeignServer {} }
-    if server != uid { fail ForeignServer {} }
+    if !foreign && server != uid { fail ForeignServer {} }
     with_timeout(std.time.millis(TIMEOUT_MS)) {
         std.sys.Net.send(fd, hubprobe.encode(std.bytes.of_str(text).view_of())?.view_of())?
         let reply = hubprobe.recv_frame(fd)?
@@ -42,8 +43,9 @@ fn rude(path: str, how: str) needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } 
 /// Sends its argument to the hub and prints the reply.
 ///
 /// Sends nothing to a server of another user.
-/// `--test-silent` and `--test-oversize` instead misbehave for the checks. Exits 1 when the hub
-/// cannot be reached or closes without a reply.
+/// For the checks, `--test-silent` and `--test-oversize` misbehave, and `--test-foreign` sends a
+/// request to a server of any user. Exits 1 when the hub cannot be reached or closes without a
+/// reply.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
@@ -57,7 +59,7 @@ pub fn main() -> u8 {
             if args[0] == "--test-silent" || args[0] == "--test-oversize" {
                 rude(path, args[0])?
             } else {
-                std.sys.Stdio.write_out(std.bytes.of_str(ask(path, args[0])?).view_of())?
+                std.sys.Stdio.write_out(std.bytes.of_str(ask(path, args[0], args[0] == "--test-foreign")?).view_of())?
                 std.sys.Stdio.write_out(std.bytes.of_str("\n").view_of())?
             }
             0u8

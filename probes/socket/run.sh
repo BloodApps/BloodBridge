@@ -166,9 +166,9 @@ else
     check "socket is open to all in this test" test "$(stat -c %a "$dir/hub.sock")" = 666
     "${other[@]}" timeout 10 "$client" theirs >"$work/other2.log" 2>&1
     check "client refuses a server of another user" test $? -eq 1 -a -n "$(grep 'not run by this user' "$work/other2.log")"
-    # This test client skips the server check, so the hub's own check is what stops it.
-    "${other[@]}" timeout 10 "$client" --test-silent >"$work/other3.log" 2>&1
-    check "other user is cut off" has "$work/other3.log" "hub closed the connection"
+    # This request skips the client's own check, so only the hub can stop it.
+    "${other[@]}" timeout 10 "$client" --test-foreign >"$work/other3.log" 2>&1
+    check "hub gives another user no reply" test $? -eq 1 -a -n "$(grep -E 'closed by hub|connection failed' "$work/other3.log")"
     check "peer uid check refused uid 64002" await has "$work/loose.log" "refused peer uid=64002"
     check "first user is still answered" test "$("${owner[@]}" timeout 10 "$client" still 2>&1)" = "ok: still"
     stop_hub

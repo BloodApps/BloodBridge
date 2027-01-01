@@ -223,9 +223,9 @@ fn remove_socket(path: str) needs { std.sys.Fs, std.sys.Stdio } {
 
 /// Runs the hub until `SIGINT`, `SIGTERM` or `SIGHUP`, then removes the socket.
 ///
-/// Exits 1 when it cannot start. The argument `--test-loose-permissions` is for tests only:
-/// it accepts any mode of the socket folder and opens the socket to every user, so that the peer check can be
-/// seen on its own.
+/// Exits 1 when it cannot start. The argument `--test-loose-permissions` is for tests only: it
+/// accepts any mode of the socket folder and opens the socket to every user, so that the peer
+/// check can be seen on its own.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let args = std.os.args()
