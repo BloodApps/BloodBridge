@@ -17,8 +17,13 @@ priv fn all_texts() -> Vec<bridge.Text> {
     ]
 }
 
-// The `ui` id of the place of `page` in the sidebar.
-priv fn nav_id(page: bridge.Page) -> ui.Id { root_id().child("frame").child("side").child("nav").child(nav_key(page)).child("action") }
+// The `ui` id of the place of `page` in the sidebar. The places are counted in the order of `pages`.
+priv fn nav_id(page: bridge.Page) -> ui.Id {
+    let all = pages()
+    let place: u64 = 0
+    for i in 0..all.len() { if all[i] == page { place = i } }
+    controls.nav_item_id(root_id().child("frame").child("side"), "nav", place)
+}
 
 // The `ui` id of the button that tries the service again.
 priv fn retry_id() -> ui.Id { root_id().child("frame").child("main").child("body").child("across").child("page").child("failed").child("room").child("retry").child("action") }

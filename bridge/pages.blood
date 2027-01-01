@@ -13,7 +13,7 @@ pub fn page(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.Look, lang
         return
     }
     let .Some(data) = s.data else {
-        empty_card(mut v, "loading", tr(lang, .Connecting), width, look)
+        controls.empty_card(mut v, "loading", tr(lang, .Connecting), look, width)
         v.describe_live_polite()
         return
     }
@@ -29,14 +29,14 @@ pub fn page(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.Look, lang
 
 priv fn failed(mut v: ui.View<bridge.Msg>, e: client.ClientError, look: controls.Look, lang: bridge.Lang, width: f32) {
     let p = look.p
-    let place = card_box(mut v, width, look)
-    let inside = card_inside(width, look)
-    v.col("failed", place) { mut v =>
-        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 10.0, pad: ui.Insets.all(ROW_EDGE) }) { mut v =>
+    let inside = controls.card_inside(width, look)
+    let pad = look.d.space.m.to_f32()
+    controls.card(mut v, "failed", look, width) { mut v =>
+        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 10.0, pad: ui.Insets.all(pad) }) { mut v =>
             write(mut v, "title", tr(lang, .Unreachable), font(look.strong, look.d.text_size.body), p.text)
             v.describe_heading()
             write(mut v, "why", error_text(e, lang == .German), font(look.text, look.d.text_size.body), p.quiet)
-            button(mut v, "retry", tr(lang, .Retry), true, look, bridge.Msg.Retry)
+            controls.button(mut v, "retry", tr(lang, .Retry), true, look, inside - pad * 2.0, bridge.Msg.Retry)
         }
     }
 }
@@ -52,16 +52,15 @@ priv fn overview(mut v: ui.View<bridge.Msg>, data: protocol.State, look: control
         number(mut v, "apps", tr(lang, .Apps), connected, tr(lang, .ConnectedNote), third, look)
         number(mut v, "models", tr(lang, .Models), running, tr(lang, .RunningNote), third, look)
     }
-    caption(mut v, "caption", tr(lang, .Apps), look)
+    controls.caption(mut v, "caption", tr(lang, .Apps), look)
     app_list(mut v, data, look, lang, width)
 }
 
 priv fn number(mut v: ui.View<bridge.Msg>, key: str, label: str, count: u64, note: str, width: f32, look: controls.Look) {
     let p = look.p
-    let place = card_box(mut v, width, look)
-    let inside = card_inside(width, look)
-    v.col(key, place) { mut v =>
-        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 4.0, pad: ui.Insets.all(ROW_EDGE) }) { mut v =>
+    let inside = controls.card_inside(width, look)
+    controls.card(mut v, key, look, width) { mut v =>
+        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 4.0, pad: ui.Insets.all(look.d.space.m.to_f32()) }) { mut v =>
             let small = font(look.text, look.d.text_size.small)
             write(mut v, "label", label, small, p.quiet)
             write(mut v, "count", "$count", font(look.strong, look.d.text_size.h1), p.text)
@@ -72,31 +71,25 @@ priv fn number(mut v: ui.View<bridge.Msg>, key: str, label: str, count: u64, not
 
 priv fn accounts(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
     if data.providers.is_empty() {
-        empty_card(mut v, "none", tr(lang, .NoAccounts), width, look)
+        controls.empty_card(mut v, "none", tr(lang, .NoAccounts), look, width)
         return
     }
-    let place = card_box(mut v, width, look)
-    let inside = card_inside(width, look)
-    v.col("list", place) { mut v =>
+    controls.card(mut v, "list", look, width) { mut v =>
         for i in 0..data.providers.len() {
             let x = data.providers[i]
-            let badge = bridge.Badge { text: tr(lang, if x.ready { bridge.Text.Ready } else { bridge.Text.NotReady }), good: x.ready }
-            row(mut v, i, .Key, x.name, "", badge, inside, look)
+            list_line(mut v, i, .Key, x.name, "", tr(lang, if x.ready { bridge.Text.Ready } else { bridge.Text.NotReady }), x.ready, look, width)
         }
     }
 }
 
 priv fn models(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
     if data.models.is_empty() {
-        empty_card(mut v, "none", tr(lang, .NoModels), width, look)
+        controls.empty_card(mut v, "none", tr(lang, .NoModels), look, width)
     } else {
-        let place = card_box(mut v, width, look)
-        let inside = card_inside(width, look)
-        v.col("list", place) { mut v =>
+        controls.card(mut v, "list", look, width) { mut v =>
             for i in 0..data.models.len() {
                 let x = data.models[i]
-                let badge = bridge.Badge { text: tr(lang, if x.running { bridge.Text.Running } else { bridge.Text.Off }), good: x.running }
-                row(mut v, i, .Drop, x.name, x.detail, badge, inside, look)
+                list_line(mut v, i, .Drop, x.name, x.detail, tr(lang, if x.running { bridge.Text.Running } else { bridge.Text.Off }), x.running, look, width)
             }
         }
     }
@@ -109,34 +102,35 @@ priv fn apps(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Lo
 
 priv fn app_list(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
     if data.apps.is_empty() {
-        empty_card(mut v, "none", tr(lang, .NoApps), width, look)
+        controls.empty_card(mut v, "none", tr(lang, .NoApps), look, width)
         return
     }
-    let place = card_box(mut v, width, look)
-    let inside = card_inside(width, look)
-    v.col("list", place) { mut v =>
+    controls.card(mut v, "list", look, width) { mut v =>
         for i in 0..data.apps.len() {
             let x = data.apps[i]
-            let badge = bridge.Badge { text: tr(lang, if x.connected { bridge.Text.Connected } else { bridge.Text.Off }), good: x.connected }
-            row(mut v, i, .Apps, x.name, "", badge, inside, look)
+            list_line(mut v, i, .Apps, x.name, "", tr(lang, if x.connected { bridge.Text.Connected } else { bridge.Text.Off }), x.connected, look, width)
         }
     }
 }
 
 priv fn connectors(mut v: ui.View<bridge.Msg>, data: protocol.State, look: controls.Look, lang: bridge.Lang, width: f32) {
     if data.connectors.is_empty() {
-        empty_card(mut v, "none", tr(lang, .NoConnectors), width, look)
+        controls.empty_card(mut v, "none", tr(lang, .NoConnectors), look, width)
         return
     }
-    let place = card_box(mut v, width, look)
-    let inside = card_inside(width, look)
-    v.col("list", place) { mut v =>
+    controls.card(mut v, "list", look, width) { mut v =>
         for i in 0..data.connectors.len() {
             let x = data.connectors[i]
-            let badge = bridge.Badge { text: tr(lang, if x.on { bridge.Text.On } else { bridge.Text.Off }), good: x.on }
-            row(mut v, i, .Plug, x.name, "", badge, inside, look)
+            list_line(mut v, i, .Plug, x.name, "", tr(lang, if x.on { bridge.Text.On } else { bridge.Text.Off }), x.on, look, width)
         }
     }
+}
+
+// Row `ix` of a list in a card `width` points wide. A `good` state is in the colour of success.
+priv fn list_line(mut v: ui.View<bridge.Msg>, ix: u64, sign: controls.Icon, name: str, sub: str, state: str, good: bool, look: controls.Look, width: f32) {
+    let tone: controls.Tone = if good { .Ok } else { .Neutral }
+    let row = controls.ListRow { sign, name: name.clone(), sub: sub.clone(), state: state.clone(), tone }
+    controls.list_row(mut v, ix, row, look, controls.card_inside(width, look))
 }
 
 priv const CHOICE_WIDE: f32 = 270.0
@@ -179,7 +173,7 @@ priv fn settings_page(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.
             write(mut v, "text", tr(lang, which), font(look.text, look.d.text_size.body), p.quiet)
             if s.error is .Some(e) {
                 write(mut v, "why", error_text(e, lang == .German), font(look.text, look.d.text_size.body), p.quiet)
-                button(mut v, "retry", tr(lang, .Retry), true, look, bridge.Msg.Retry)
+                controls.button(mut v, "retry", tr(lang, .Retry), true, look, inside, bridge.Msg.Retry)
             }
         }
     }
@@ -187,13 +181,13 @@ priv fn settings_page(mut v: ui.View<bridge.Msg>, s: bridge.App, look: controls.
 
 // A card with a heading.
 priv fn section(mut v: ui.View<bridge.Msg>, key: str, title: str, width: f32, look: controls.Look, body: |mut ui.View<bridge.Msg>, f32| -> ()) {
-    let place = card_box(mut v, width, look)
-    let inside = card_inside(width, look)
-    v.col(key, place) { mut v =>
-        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 8.0, pad: ui.Insets.all(ROW_EDGE) }) { mut v =>
+    let inside = controls.card_inside(width, look)
+    let pad = look.d.space.m.to_f32()
+    controls.card(mut v, key, look, width) { mut v =>
+        v.col("room", ui.Box { w: .Fixed(inside), h: .Hug, gap: 8.0, pad: ui.Insets.all(pad) }) { mut v =>
             write(mut v, "title", title, font(look.strong, look.d.text_size.large), look.p.text)
             v.describe_heading()
-            body(mut v, inside - ROW_EDGE * 2.0)
+            body(mut v, inside - pad * 2.0)
         }
     }
 }

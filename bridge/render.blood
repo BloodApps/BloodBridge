@@ -68,7 +68,7 @@ priv fn sample(state: str) -> protocol.State {
     protocol.State {
         account: .Some(protocol.Account { name: "Sample User" })
         providers: [protocol.Provider { name: "Example AI", ready: true }, protocol.Provider { name: "Sample Cloud", ready: false }]
-        models: [protocol.Model { name: "sample-model 7B", detail: "Example graphics card · about 1 USD/h", running: true }, protocol.Model { name: "sample-model with a rather long name that has to wrap somewhere", detail: "This computer · free", running: false }]
+        models: [protocol.Model { name: "sample-model 7B", detail: "Example graphics card · about 1 USD/h", running: true }, protocol.Model { name: "sample-model with a rather long name that does not fit into its row and is therefore cut", detail: "This computer · free", running: false }]
         apps: [protocol.App { name: "BloodExample", connected: true }, protocol.App { name: "BloodSample", connected: false }]
         connectors: [protocol.Connector { name: "Example files", on: true }, protocol.Connector { name: "sample-skill", on: false }]
         settings
