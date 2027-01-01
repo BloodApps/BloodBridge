@@ -1,0 +1,99 @@
+namespace service
+
+/// The longest theme id that the service keeps, in bytes.
+pub const MAX_THEME: u64 = 64
+
+/// The largest settings file that the service reads, in bytes.
+priv const MAX_FILE: u64 = 65536
+
+/// Returns the storage folder for the values of `XDG_CONFIG_HOME` and `HOME`, empty when unset.
+///
+/// `XDG_CONFIG_HOME` counts only if it is an absolute path. Returns `.None` if neither gives an
+/// absolute path.
+pub fn storage_dir(config_home: str, home: str) -> Option<str> {
+    if config_home.starts_with("/") { return .Some("$config_home/bloodbridge") }
+    if home.starts_with("/") { return .Some("$home/.config/bloodbridge") }
+    .None
+}
+
+/// Whether the service keeps these settings: the theme id is 1 to `service.MAX_THEME` bytes of
+/// lower-case ASCII letters, digits and `-`.
+pub fn acceptable(settings: protocol.Settings) -> bool {
+    let n = settings.theme.len()
+    if n == 0 || n > MAX_THEME { return false }
+    for i in 0u64..n {
+        let b = settings.theme.byte(i)
+        let letter = b >= 'a' && b <= 'z'
+        let digit = b >= '0' && b <= '9'
+        if !letter && !digit && b != '-' { return false }
+    }
+    true
+}
+
+/// Why the storage folder cannot be used.
+@derive(Copy)
+priv struct StorageError {}
+
+// Makes sure the folder exists, belongs to `uid` and has mode 0700. A link to a folder of this
+// user is followed, so that the configuration can be kept elsewhere.
+priv fn prepare_storage(dir: str, uid: u32) needs { std.sys.Fs, std.os.Libc } fails { StorageError, std.sys.IoError } {
+    // The configuration folder, such as `~/.config`, is private too if it has to be made.
+    let parent = std.path.parent(dir) ?? "/"
+    std.sys.Fs.make_dir_all(std.path.parent(parent) ?? "/")?
+    create_private_dir(parent)?
+    create_private_dir(dir)?
+    if !owned_by(dir, uid) { fail StorageError {} }
+    // Also for a folder that existed. 448 = 0o700
+    set_mode(dir, 448u32)?
+}
+
+priv fn owned_by(path: str, uid: u32) -> bool needs { std.os.Libc } {
+    try {
+        let d = std.os.DirFd.open_dir(path)?
+        defer std.os.DirFd.close_quiet(move d)
+        let stx = std.os.zero_statx()
+        // 8 = STATX_UID
+        std.os.DirFd.statx_self(d, 8u32, mut stx)?
+        stx.uid == uid
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+// The stored settings, or the default ones if the file is missing, unreadable or not acceptable.
+priv fn load_settings(dir: str) -> protocol.Settings needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let data = std.sys.Fs.read_regular_bounded("$dir/settings.json", MAX_FILE)?
+        let settings = std.json.decode<protocol.Settings>(data.to_str_range(0, data.len())?)?
+        if acceptable(settings) { return settings }
+        std.sys.Stdio.eprintln("bloodbridged: ignoring unacceptable settings")
+        protocol.default_settings()
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { std.sys.Stdio.eprintln("bloodbridged: cannot read the settings") }
+            protocol.default_settings()
+        },
+        std.Malformed { .. } | std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("bloodbridged: ignoring damaged settings")
+            protocol.default_settings()
+        },
+    }
+}
+
+// Replaces the settings file through a temporary file and a rename, with mode 0600.
+priv fn save_settings(dir: str, uid: u32, settings: protocol.Settings) needs { std.sys.Fs, std.os.Libc } fails { StorageError, std.sys.IoError, std.os.Errno } {
+    prepare_storage(dir, uid)?
+    let path = "$dir/settings.json"
+    // The atomic save keeps the mode of an existing file, so correct it first. This also refuses a
+    // link. 384 = 0o600
+    try {
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 384u32)?
+    } catch {
+        std.sys.IoError { kind, path } => if !(kind is .NotFound) { fail std.sys.IoError { kind, path } },
+    }
+    std.os.save_atomic(path, std.bytes.of_str(std.json.encode(settings)).view_of())?
+    // A new file is made with the umask of whoever started the service taken off.
+    set_mode(path, 384u32)?
+}

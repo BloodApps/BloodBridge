@@ -1,0 +1,134 @@
+/// The local interface between the BloodBridge service and its clients.
+///
+/// Each message on the socket is a frame: four bytes with the length, highest byte first, then that
+/// many bytes of JSON. A client sends one `protocol.Ask` per connection and gets one
+/// `protocol.Answer`.
+namespace protocol
+
+/// The version of the local interface. Raise it when an older peer can no longer read a message.
+pub const VERSION: u32 = 1
+
+/// The largest JSON text of one message, in bytes.
+pub const MAX_MESSAGE: u64 = 1048576
+
+/// The language of the window.
+@derive(Copy, Eq, std.Json)
+pub enum Language {
+    /// German on a German system, else English.
+    System
+    English
+    German
+}
+
+/// Whether the window is dark or light.
+@derive(Copy, Eq, std.Json)
+pub enum Mode {
+    /// As the system is set.
+    System
+    Dark
+    Light
+}
+
+/// What the user chose for the window. The service keeps it.
+@derive(Eq, std.Json)
+pub struct Settings {
+    /// The id of a theme of BloodTheme.
+    pub theme: str
+    pub language: Language = .System
+    pub mode: Mode = .System
+}
+
+/// The settings of a new installation: theme Vein, language and mode as the system.
+pub fn default_settings() -> Settings {
+    Settings { theme: "vein", language: .System, mode: .System }
+}
+
+/// The BloodApps account that is signed in.
+@derive(std.Json)
+pub struct Account {
+    pub name: str
+}
+
+/// An AI provider on the accounts page.
+@derive(std.Json)
+pub struct Provider {
+    pub name: str
+    pub ready: bool
+}
+
+/// A model on the models page.
+@derive(std.Json)
+pub struct Model {
+    pub name: str
+    /// Where it runs, such as the graphics card and the price.
+    pub detail: str
+    pub running: bool
+}
+
+/// A Blood app that uses the hub.
+@derive(std.Json)
+pub struct App {
+    pub name: str
+    pub connected: bool
+}
+
+/// A connector or skill.
+@derive(std.Json)
+pub struct Connector {
+    pub name: str
+    pub on: bool
+}
+
+/// Everything the window shows.
+///
+/// Nothing can add accounts, models, apps or connectors yet, so those lists are empty.
+@derive(std.Json)
+pub struct State {
+    /// `.None` while nobody is signed in.
+    pub account: Option<Account>
+    pub providers: Vec<Provider>
+    pub models: Vec<Model>
+    pub apps: Vec<App>
+    pub connectors: Vec<Connector>
+    pub settings: Settings
+}
+
+/// What a client wants.
+@derive(std.Json)
+pub enum Request {
+    /// Asks for `State`.
+    State
+    /// Replaces the settings. Answered with `State`.
+    SetSettings { settings: Settings }
+    /// Ends the service. The service obeys it in every version.
+    Stop
+}
+
+/// One message from a client.
+@derive(std.Json)
+pub struct Ask {
+    /// The client's `protocol.VERSION`.
+    pub protocol: u32
+    pub request: Request
+}
+
+/// What the service answers.
+@derive(std.Json)
+pub enum Reply {
+    /// The answer to `State` and `SetSettings`.
+    State { state: State }
+    /// The answer to `Stop`.
+    Stopping
+    /// The client speaks another version. `Answer.protocol` is the one of the service.
+    WrongVersion
+    /// The request could not be done. `reason` is English text for logs.
+    Failed { reason: str }
+}
+
+/// One message from the service.
+@derive(std.Json)
+pub struct Answer {
+    /// The service's `protocol.VERSION`.
+    pub protocol: u32
+    pub reply: Reply
+}

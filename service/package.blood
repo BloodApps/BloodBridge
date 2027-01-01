@@ -1,0 +1,13 @@
+Package {
+    name: "service"
+    entry: "service.main"
+    // C calls into libc, for the owner and mode of folders and for the atomic save. `caps` does
+    // not limit them.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "protocol", caps: [.Net] }
+    ]
+    // `.Fs`: socket folder, lock and settings. `.Net`: the socket. `.Env`: the XDG folders.
+    // `.Stdio`: messages on stderr. `.Process`: signals only. `.Scheduler`: the workers.
+    caps: [.Fs, .Net, .Env, .Stdio, .Process, .Scheduler]
+}

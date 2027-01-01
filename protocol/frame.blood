@@ -1,0 +1,75 @@
+namespace protocol
+
+/// The number of bytes of the length prefix that starts every frame.
+pub const HEADER: u64 = 4
+
+/// A frame that breaks the framing rules.
+@derive(Copy)
+pub enum FrameError {
+    /// The announced or given text is longer than `protocol.MAX_MESSAGE`; `len` is its length in
+    /// bytes.
+    TooLong { len: u64 },
+    /// The peer closed the connection before the frame was complete.
+    Closed,
+}
+
+/// Builds one frame: the length of `text` as four bytes, highest first, then `text`.
+///
+/// Fails `TooLong` above `protocol.MAX_MESSAGE` bytes.
+pub fn encode_frame(text: str) -> std.bytes.Bytes fails { FrameError } {
+    let n = text.len()
+    if n > MAX_MESSAGE { fail .TooLong { len: n } }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(n.to_u32())
+    out.push_str(text)
+    out
+}
+
+/// Reads the length of the text from the first `protocol.HEADER` bytes of `head`.
+///
+/// Fails `TooLong` above `protocol.MAX_MESSAGE`, so that nothing is read or stored for such a
+/// frame.
+pub fn frame_len(head: [u8]) -> u64 fails { FrameError } requires head.len() >= 4 {
+    let n: u64 = 0
+    for i in 0u64..HEADER { n = n * 256 + head[i].to_u64() }
+    if n > MAX_MESSAGE { fail .TooLong { len: n } }
+    n
+}
+
+/// Sends `text` as one frame on the socket `fd`.
+///
+/// Blocks until all of it is sent and has no time limit of its own: wrap the call in
+/// `with_timeout`.
+pub fn send_frame(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { FrameError, std.sys.IoError } {
+    std.sys.Net.send(fd, encode_frame(text)?.view_of())?
+}
+
+/// Receives one frame from the socket `fd` and returns its bytes without the length prefix.
+///
+/// The bytes are not checked to be UTF-8 or JSON. Blocks until the frame is complete and has no
+/// time limit of its own: wrap the call in `with_timeout`. Bytes that follow the frame stay
+/// unread.
+pub fn recv_frame(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { FrameError, std.sys.IoError } {
+    let head = std.bytes.Bytes.new()
+    fill(fd, mut head, HEADER)?
+    let n = frame_len(head.view_of())?
+    let text = std.bytes.Bytes.new()
+    fill(fd, mut text, n)?
+    text
+}
+
+priv fn fill(fd: std.os.Fd, mut got: std.bytes.Bytes, want: u64) needs { std.sys.Net } fails { FrameError, std.sys.IoError } {
+    while got.len() < want {
+        let n = std.sys.Net.recv_upto(fd, mut got, want - got.len())?
+        if n == 0 { fail .Closed }
+    }
+}
+
+/// The folder of the service's socket below `runtime_dir`, the value of `XDG_RUNTIME_DIR`.
+pub fn socket_dir(runtime_dir: str) -> str { "$runtime_dir/bloodbridge" }
+
+/// The path of the service's socket below `runtime_dir`, the value of `XDG_RUNTIME_DIR`.
+///
+/// The service can listen only on a path of at most 102 bytes: it first binds the socket in a
+/// folder beside it, and Linux allows 107 bytes there.
+pub fn socket_path(runtime_dir: str) -> str { "$runtime_dir/bloodbridge/hub.sock" }

@@ -1,0 +1,490 @@
+/// `bloodbridged`, the background service of BloodBridge: one per user, serving the interface of
+/// `protocol` on a Unix socket. `docs/service.md` describes it.
+namespace service
+
+/// Why the service does not start.
+@derive(Copy)
+priv enum StartError {
+    // `XDG_RUNTIME_DIR` is unset or not an absolute path.
+    NoRuntimeDir,
+    // The socket folder cannot be opened as a real folder, belongs to another user or has a mode
+    // other than 0700.
+    UnsafeDir,
+    // `XDG_RUNTIME_DIR` belongs to another user or others may write to it.
+    UnsafeRuntimeDir,
+    NoUserId,
+    // Another service holds the lock.
+    AlreadyRunning,
+    // Something that is not a socket sits at the socket path.
+    NotASocket,
+}
+
+priv const WORKERS: u64 = 16
+priv const TIMEOUT_MS: i64 = 2000
+priv const LOCK_TRIES: u64 = 100
+// How often the service looks whether its socket is still there.
+priv const CHECK_NS: u64 = 1000000000
+priv const LISTENER: u64 = 1
+priv const SIGNAL: u64 = 2
+priv const STOP: u64 = 3
+
+// What the workers share.
+priv struct Hub {
+    uid: u32
+    socket: str
+    // The file that `listen_with_mode` made at `socket`.
+    node: Node
+    // Set before a `Stop` removes the socket, so that its absence is not taken for a loss.
+    stopping: std.sync.Atomic<bool>
+    // `.None` when the environment names no storage folder.
+    storage: Option<str>
+    // Held while the settings file is written, so that writes cannot mix.
+    settings: std.sync.Mutex<protocol.Settings>
+}
+
+// Which file a path names.
+@derive(Copy)
+priv struct Node {
+    dev: u64
+    inode: u64
+}
+
+priv fn node_at(path: str) -> Node needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    Node { dev: st.dev, inode: st.inode }
+}
+
+// Whether `path` no longer names `node`. A failure to look is not taken for a loss.
+priv fn lost(path: str, node: Node) -> bool needs { std.sys.Fs } {
+    try {
+        let now = node_at(path)?
+        now.dev != node.dev || now.inode != node.inode
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .NotFound | .NotDir,
+    }
+}
+
+// Sets the mode of a file or folder of ours, whatever the umask of the caller was.
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}
+
+// Creates a folder with mode 0700; an existing one stays as it is.
+priv fn create_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // 448 = 0o700
+    let created = try {
+        std.sys.Fs.create_dir_mode(path, 448u32)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .Exists) { fail std.sys.IoError { kind, path: path.clone() } }
+            false
+        },
+    }
+    if created { set_mode(path, 448u32)? }
+}
+
+// Only the version number of a message, so that a newer peer can be told apart from a broken one.
+@derive(Copy, std.Json)
+priv struct Envelope {
+    protocol: u32
+}
+
+// Only the request, to find `Stop` in a message of another version.
+@derive(std.Json)
+priv struct AnyRequest {
+    request: protocol.Request
+}
+
+// Permission bits of the folder at `path` if it belongs to `uid`; owner and mode come from one
+// descriptor. `.None` for another owner, a link, anything that is no folder, or no access.
+priv fn own_folder(path: str, uid: u32) -> Option<u16> needs { std.os.Libc } {
+    try {
+        let d = std.os.DirFd.open_dir_nofollow(path)?
+        defer std.os.DirFd.close_quiet(move d)
+        let stx = std.os.zero_statx()
+        // 10 = STATX_MODE | STATX_UID; 511 = 0o777
+        std.os.DirFd.statx_self(d, 10u32, mut stx)?
+        if stx.uid == uid { Option.Some(stx.mode & 511u16) } else { Option.None }
+    } catch {
+        std.os.Errno { .. } => Option.None,
+    }
+}
+
+// The later steps resolve the paths again. That is safe once both checks pass: only a user who
+// may write to the runtime folder can replace the socket folder, and only its owner can put
+// files into it. That leaves `uid` and root. Folders above the runtime folder are trusted.
+priv fn private_dir(runtime: str, dir: str, uid: u32) needs { std.sys.Fs, std.os.Libc } fails { StartError, std.sys.IoError } {
+    // 511 has every bit set, so a folder that is not ours fails the test; 18 = 0o022, write
+    // access for group or others.
+    let parent = own_folder(runtime, uid) ?? 511u16
+    if (parent & 18u16) != 0u16 { fail .UnsafeRuntimeDir }
+    create_private_dir(dir)?
+    let .Some(mode) = own_folder(dir, uid) else { fail .UnsafeDir }
+    if mode != 448u16 { fail .UnsafeDir }
+}
+
+// Whether a process listens on the socket file. One that does not take the connection in time,
+// for example because it is stopped, counts as listening.
+priv fn answers(path: str) -> bool needs { std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    try {
+        with_timeout(std.time.millis(TIMEOUT_MS)) {
+            let fd = std.sys.Unix.connect(path)?
+            std.sys.Net.close_quiet(move fd)
+        }
+        true
+    } catch {
+        std.tasks.Timeout => true,
+        std.sys.IoError { kind, .. } => {
+            // 111 = ECONNREFUSED: the file is there and nobody listens.
+            if !(kind is .NotFound | .Other { code: 111 }) { fail std.sys.IoError { kind, path: path.clone() } }
+            false
+        },
+    }
+}
+
+// Takes the lock that only one service can hold. A service that is just stopping has removed its
+// socket but may still hold the lock, so wait a little for it.
+priv fn take_lock(lock: std.os.Fd, socket: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { StartError, std.sys.IoError } {
+    for i in 0u64..LOCK_TRIES {
+        let taken = try {
+            std.sys.Fs.lock(lock, std.os.FlockMode.ExclusiveNonBlocking)?
+            true
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if !(kind is .WouldBlock) { fail std.sys.IoError { kind, path } }
+                false
+            },
+        }
+        if taken { return }
+        if answers(socket) ?? false { fail .AlreadyRunning }
+        std.tasks.sleep(std.time.millis(20)) ?? ()
+    }
+    fail .AlreadyRunning
+}
+
+// Call only while holding the lock, so that two starting services cannot remove each other's
+// socket.
+priv fn clear_stale(path: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { StartError, std.sys.IoError } {
+    let st = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return }
+            fail std.sys.IoError { kind, path: path.clone() }
+        },
+    }
+    // `FileKind` has no `Socket`; 61440 = S_IFMT, 49152 = S_IFSOCK
+    if (st.mode & 61440u16) != 49152u16 { fail .NotASocket }
+    if answers(path)? { fail .AlreadyRunning }
+    std.sys.Fs.remove(path)?
+    std.sys.Stdio.eprintln("bloodbridged: removed a stale socket")
+}
+
+// Removes the socket, but not one that a later service has put at the same path.
+priv fn remove_socket(path: str, node: Node) needs { std.sys.Fs, std.sys.Stdio } {
+    if lost(path, node) { return }
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind, .. } => if !(kind is .NotFound) {
+            std.sys.Stdio.eprintln("bloodbridged: could not remove the socket")
+        },
+    }
+}
+
+priv fn current_state(move settings: protocol.Settings) -> protocol.Reply {
+    .State {
+        state: protocol.State {
+            account: .None,
+            providers: [],
+            models: [],
+            apps: [],
+            connectors: [],
+            settings,
+        },
+    }
+}
+
+priv fn failed(reason: str) -> protocol.Reply { .Failed { reason: reason.clone() } }
+
+priv fn replace_settings(hub: Hub, settings: protocol.Settings) -> protocol.Reply needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    if !acceptable(settings) { return failed("the theme id is not acceptable") }
+    if hub.storage.is_none() { return failed("there is no storage folder: set XDG_CONFIG_HOME or HOME") }
+    hub.settings.with { mut kept =>
+        try {
+            if hub.storage is .Some(dir) { save_settings(dir, hub.uid, settings)? }
+            kept = settings.clone()
+            current_state(settings.clone())
+        } catch {
+            StorageError {} => failed("the storage folder is not a folder of this user"),
+            std.sys.IoError { .. } | std.os.Errno { .. } => {
+                std.sys.Stdio.eprintln("bloodbridged: cannot save the settings")
+                failed("the settings could not be saved")
+            },
+        }
+    }
+}
+
+// The reply to one message. `Stop` is obeyed in every version; any other request of another
+// version changes nothing.
+priv fn respond(hub: Hub, message: std.bytes.Bytes) -> protocol.Reply needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    try {
+        let text = message.to_str_range(0, message.len())?
+        let version = std.json.decode<Envelope>(text)?.protocol
+        if version != protocol.VERSION {
+            let stop = try { std.json.decode<AnyRequest>(text)?.request is .Stop } catch {
+                std.json.Bad { .. } => false,
+            }
+            return if stop { .Stopping } else { .WrongVersion }
+        }
+        match std.json.decode<protocol.Ask>(text)?.request {
+            .State => current_state(hub.settings.with { mut kept => kept.clone() }),
+            .SetSettings { settings } => replace_settings(hub, settings),
+            .Stop => .Stopping,
+        }
+    } catch {
+        std.Malformed { .. } => failed("the message is not UTF-8"),
+        std.json.Bad { .. } => failed("the message is not a valid request"),
+    }
+}
+
+// Answers the one request of a connection. Receiving and sending each have a time limit.
+priv fn handle(move conn: std.os.Fd, hub: Hub, waker: std.sys.Waker) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } {
+    defer std.sys.Net.close_quiet(move conn)
+    try {
+        let message = with_timeout(std.time.millis(TIMEOUT_MS)) { protocol.recv_frame(conn)? }
+        let reply = respond(hub, message)
+        let stop = reply is .Stopping
+        // Removed before the answer, so that the caller finds no service once it has the answer.
+        if stop {
+            hub.stopping.store(true, std.sync.Ordering.SeqCst)
+            remove_socket(hub.socket, hub.node)
+        }
+        // After the answer, because stopping cancels what the workers are doing.
+        defer if stop { waker.wake() }
+        let text = std.json.encode(protocol.Answer { protocol: protocol.VERSION, reply })
+        with_timeout(std.time.millis(TIMEOUT_MS)) { protocol.send_frame(conn, text)? }
+    } catch {
+        std.tasks.Timeout => std.sys.Stdio.eprintln("bloodbridged: a client timed out"),
+        protocol.FrameError.TooLong { len } => std.sys.Stdio.eprintln("bloodbridged: refused a message of $len bytes"),
+        // Also how a second start looks, which only checks that somebody listens.
+        protocol.FrameError.Closed => return,
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodbridged: a client connection failed"),
+    }
+}
+
+// Whether the other end runs as `uid`.
+priv fn same_user(conn: std.os.Fd, uid: u32) -> bool needs { std.sys.Unix, std.sys.Stdio } {
+    try {
+        let peer = std.os.UnixPeer.uid(std.sys.Unix.peer(conn)?)
+        if peer != uid { std.sys.Stdio.eprintln("bloodbridged: refused a client of user $peer") }
+        peer == uid
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+// Takes one waiting connection and queues it. Refuses other users here, so they never occupy a
+// worker.
+priv fn admit(listener: std.os.Fd, uid: u32, queue: std.sync.Channel<std.os.Fd>) needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let conn = std.sys.Unix.accept(listener)?
+    if !same_user(conn, uid) {
+        std.sys.Net.close_quiet(move conn)
+        return
+    }
+    match move queue.try_send(move conn) {
+        .Ok(_) => {},
+        .Err(.Full { item }) => {
+            std.sys.Stdio.eprintln("bloodbridged: too many clients")
+            std.sys.Net.close_quiet(move item)
+        },
+        .Err(.Closed { item }) => std.sys.Net.close_quiet(move item),
+    }
+}
+
+// Errors of `accept` that pass: 12 = ENOMEM, 23 = ENFILE, 24 = EMFILE, 103 = ECONNABORTED,
+// 105 = ENOBUFS.
+priv fn passing(kind: std.sys.IoKind) -> bool {
+    kind is .Other { code: 12 } | .Other { code: 23 } | .Other { code: 24 } | .Other { code: 103 } | .Other { code: 105 }
+}
+
+// Accepts until a signal or a `Stop` request arrives, or the socket file is lost.
+priv fn accept_loop(listener: std.os.Fd, signals: std.sys.SignalWatcher, mut poller: std.sys.Poller, hub: Hub, queue: std.sync.Channel<std.os.Fd>) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNAL }, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        std.sys.Poll.wait(mut poller, mut events, Option.Some(CHECK_NS))?
+        for e in events {
+            if e.token.raw == STOP { return }
+            if e.token.raw == SIGNAL {
+                if std.sys.Signals.try_recv(signals)?.is_some() { return }
+            } else {
+                try { admit(listener, hub.uid, queue)? } catch {
+                    std.sys.IoError { kind, path } => {
+                        if !passing(kind) { fail std.sys.IoError { kind, path } }
+                        std.sys.Stdio.eprintln("bloodbridged: cannot accept a client now")
+                        std.tasks.sleep(std.time.millis(100)) ?? ()
+                    },
+                }
+            }
+        }
+        // Without its socket nobody can reach the service, and a later one may take its place.
+        if lost(hub.socket, hub.node) && !hub.stopping.load(std.sync.Ordering.SeqCst) {
+            std.sys.Stdio.eprintln("bloodbridged: the socket file is gone, stopping")
+            return
+        }
+    }
+}
+
+priv fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll, std.sys.Stdio } {
+    try { std.sys.Poll.close(mut poller)? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodbridged: could not close the poller"),
+    }
+}
+
+// A fixed set of workers takes connections from a queue, so a slow client holds only its own.
+priv fn serve(listener: std.os.Fd, signals: std.sys.SignalWatcher, hub: Hub) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer close_poller(mut poller)
+    let waker = std.sys.Poller.waker(mut poller, std.sys.Token { raw: STOP })?
+    defer std.sys.Waker.release(move waker)
+    // An accepted `Fd` reaches a worker only through a channel: a task cannot capture it.
+    let queue = std.sync.Channel.new<std.os.Fd>(WORKERS)
+    defer std.sync.Channel.close_drain(move queue) { move fd => std.sys.Net.close_quiet(move fd) }
+    scope {
+        let workers = fork {
+            std.tasks.for_n_unordered(WORKERS, WORKERS) { _ =>
+                while true {
+                    try { handle(queue.recv()?, hub, waker) } catch { std.sync.ChannelClosed => { break } }
+                }
+            }
+        }
+        let ended = try { accept_loop(listener, signals, mut poller, hub, queue)? }
+        // Wakes idle workers; cancelling ends the waits of clients that are still connected.
+        queue.close()
+        std.tasks.scope_token().cancel()
+        std.tasks.Task.join_ok(move workers)
+        ended?
+    }
+}
+
+priv fn close_signals(move signals: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    try { std.sys.Signals.close(move signals)? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodbridged: could not close the signal watcher"),
+    }
+}
+
+priv fn release(move hub: Hub) {
+    let Hub { settings, uid, socket, node, stopping, storage } = move hub
+    let _ = std.sync.Mutex.into_inner(move settings)
+}
+
+// Lock, stale check, listen, serve, remove. The lock file stays: removing it would race.
+priv fn run() needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { StartError, std.sys.IoError } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !runtime.starts_with("/") { fail .NoRuntimeDir }
+    let .Some(uid) = std.os.current_euid() else { fail .NoUserId }
+    let dir = protocol.socket_dir(runtime)
+    private_dir(runtime, dir, uid)?
+
+    let socket = protocol.socket_path(runtime)
+    let lock = std.sys.Fs.open("$dir/hub.lock", std.sys.OpenHow.ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    // A umask of the caller must not keep the next start from opening it. 384 = 0o600
+    std.sys.set_file_mode(lock, 384u32)?
+    take_lock(lock, socket)?
+    clear_stale(socket)?
+    // Before the first task starts, so that all threads inherit the blocked signals.
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
+    defer close_signals(move signals)
+
+    let storage = storage_dir(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("HOME") ?? "")
+    let settings = protocol.default_settings()
+    if storage is .Some(folder) {
+        try { prepare_storage(folder, uid)? } catch {
+            StorageError {} => std.sys.Stdio.eprintln("bloodbridged: the storage folder is not a folder of this user"),
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodbridged: cannot prepare the storage folder"),
+        }
+        if owned_by(folder, uid) { settings = load_settings(folder) }
+    } else {
+        std.sys.Stdio.eprintln("bloodbridged: no storage folder: set XDG_CONFIG_HOME or HOME")
+    }
+    // 384 = 0o600
+    let listener = std.sys.Unix.listen_with_mode(socket, 16i32, 384u32)?
+    defer std.sys.Net.close_quiet(move listener)
+    let node = node_at(socket)?
+    // Runs while the listener is open, so the inode cannot have been used again.
+    defer remove_socket(socket, node)
+    let hub = Hub {
+        uid,
+        socket: socket.clone(),
+        node,
+        stopping: std.sync.Atomic.new(false),
+        storage,
+        settings: std.sync.Mutex.new(settings),
+    }
+    defer release(move hub)
+    serve(listener, signals, hub)?
+}
+
+// Starts this program again in a session of its own and returns. The caller can wait for this
+// short run; the service is then no child of it and leaves no zombie there when it ends.
+priv fn detach() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        let command = std.sys.command(std.sys.Fs.read_link("/proc/self/exe")?)
+        let options = std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Null,
+            stderr: .Null,
+            own_group: false,
+            reset_sigpipe: false,
+            detached: true,
+        }
+        let child = std.sys.spawn_io(command, options)?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => 0u8,
+            // Only Windows can fail here.
+            .Err(std.sys.IoDetachError { child, error }) => {
+                let _ = std.sys.IoChild.abort(move child)
+                1u8
+            },
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodbridged: cannot start in the background")
+            1u8
+        },
+    }
+}
+
+/// Runs the service until `SIGINT`, `SIGTERM`, `SIGHUP` or a `Stop` request, or until its socket
+/// file is removed or replaced, then removes the socket.
+///
+/// Without an argument it serves in the foreground. It exits 0 after stopping, and also at once,
+/// with a line on stderr, when a service of this user already runs; it exits 1 when it cannot
+/// start. With `--detach` it starts itself in the background and exits 0 at once, without waiting
+/// for the service to listen. Exits 2 on any other argument.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--detach" { return detach() }
+        if args.len() > 0 {
+            std.sys.Stdio.eprintln("usage: bloodbridged [--detach]")
+            return 2u8
+        }
+        try {
+            run()?
+            0u8
+        } catch {
+            StartError.AlreadyRunning => { std.sys.Stdio.eprintln("bloodbridged: already running"); 0u8 },
+            StartError.NoRuntimeDir => { std.sys.Stdio.eprintln("bloodbridged: XDG_RUNTIME_DIR is not set to an absolute path"); 1u8 },
+            StartError.UnsafeDir => { std.sys.Stdio.eprintln("bloodbridged: the socket folder is not a private folder of this user (mode 0700)"); 1u8 },
+            StartError.UnsafeRuntimeDir => { std.sys.Stdio.eprintln("bloodbridged: XDG_RUNTIME_DIR is not safe: it must be yours and closed to writes by others"); 1u8 },
+            StartError.NoUserId => { std.sys.Stdio.eprintln("bloodbridged: cannot read the user id"); 1u8 },
+            StartError.NotASocket => { std.sys.Stdio.eprintln("bloodbridged: a file that is no socket is in the way"); 1u8 },
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bloodbridged: a system call failed (the socket path may be longer than 102 bytes)"); 1u8 },
+        }
+    }
+}

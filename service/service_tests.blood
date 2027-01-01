@@ -1,0 +1,26 @@
+namespace service
+
+test "the storage folder follows the XDG rules" {
+    assert storage_dir("/c", "/h") == Option.Some("/c/bloodbridge")
+    assert storage_dir("", "/h") == Option.Some("/h/.config/bloodbridge")
+    assert storage_dir("relative", "/h") == Option.Some("/h/.config/bloodbridge")
+    assert storage_dir("relative", "").is_none()
+    assert storage_dir("", "").is_none()
+}
+
+priv fn themed(theme: str) -> bool {
+    acceptable(protocol.Settings { theme: theme.clone(), language: .System, mode: .System })
+}
+
+test "only short ids of lower-case letters, digits and hyphens are themes" {
+    assert themed("vein")
+    assert themed("a-2")
+    assert !themed("")
+    assert !themed("Vein")
+    assert !themed("a b")
+    assert !themed("../x")
+    let long = "a234567890123456789012345678901234567890123456789012345678901234"
+    assert long.len() == 64
+    assert themed(long)
+    assert !themed("${long}5")
+}

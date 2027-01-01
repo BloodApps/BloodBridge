@@ -6,6 +6,7 @@ All notable changes to BloodBridge are listed here. The format follows [Keep a C
 
 ### Added
 
+- A background service, `bloodbridged`: one per user, started when a program first needs it. It answers over a local socket that only your user can open, and keeps the settings ([how it works](docs/service.md)).
 - A project skeleton: a program that prints `BloodBridge: nothing is built yet`.
 
 [Unreleased]: https://github.com/BloodApps/BloodBridge/commits/main

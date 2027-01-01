@@ -1,0 +1,6 @@
+Package {
+    name: "protocol"
+    // The messages and how they cross a socket. `.Net` sends and receives frames on a socket the
+    // caller opened.
+    caps: [.Net]
+}

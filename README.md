@@ -2,7 +2,7 @@
 
 BloodBridge is a planned Linux desktop app that will give people who use [Blood apps](https://bloodapps.org) one place for their account, API keys and connectors.
 
-**Status: planned.** So far there is only a project skeleton: a program that prints `BloodBridge: nothing is built yet`. There is no release.
+**Status: in development.** So far there is the [background service](docs/service.md), `bloodbridged`, which other programs can start and ask for its state. There is no window and no release yet; the program `bloodbridge` only prints `BloodBridge: nothing is built yet`.
 
 ## Systems
 
@@ -24,6 +24,7 @@ Everything it is planned for:
 - keep API keys
 - connect to outside services
 - connect Blood apps with each other over MCP
+- show any of this in a window
 
 ## More
 
