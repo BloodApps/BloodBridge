@@ -10,7 +10,7 @@ pub fn root_id() -> ui.Id { ui.Id.root().child("root") }
 
 /// The `ui` id of the button that opens the menu of the themes.
 pub fn theme_button_id() -> ui.Id {
-    page_id().child("look").child("room").child("theme").child("control").child("action")
+    page_id().child(nav_key(.Settings)).child("look").child("room").child("theme").child("control").child("action")
 }
 
 priv fn page_id() -> ui.Id { root_id().child("frame").child("main").child("body").child("across").child("page") }
@@ -47,7 +47,8 @@ priv fn page_place(page: bridge.Page) -> u64 {
 
 /// Draws the whole window.
 pub fn draw(s: bridge.App, mut v: ui.View<bridge.Msg>) {
-    let look = s.look()
+    // The colours fade when the user changes the theme or switches to light.
+    let look = controls.fading_look(mut v, s.look())
     let p = look.p
     let lang = s.lang()
     let width = v.width()
@@ -66,7 +67,11 @@ pub fn draw(s: bridge.App, mut v: ui.View<bridge.Msg>) {
                     v.col("across", ui.Box { w: .Fixed(main_wide), h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
                         let inside = std.f32.min(PAGE_WIDE, main_wide - PAGE_EDGE * 2.0)
                         v.col("page", ui.Box { w: .Fixed(inside), h: .Hug, gap: 12.0 }) { mut v =>
-                            page(mut v, s, look, lang, inside)
+                            // A new page fades in.
+                            let arrives = v.style(controls.movement_enter(.Switch, 0.0, look))
+                            v.col(nav_key(s.page), ui.Box { w: .Fixed(inside), h: .Hug, gap: 12.0, style: arrives }) { mut v =>
+                                page(mut v, s, look, lang, inside)
+                            }
                         }
                     }
                 }

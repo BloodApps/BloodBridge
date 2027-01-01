@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # The full commit id. Git checks what it downloads against it.
-commit=c06749911e8486c9f85aca9853bc94caf9d27e5f
+commit=4ea2f837972693f687fbd147160ce11bdb9045f2
 url=${BLOODTHEME_URL:-https://github.com/BloodApps/BloodTheme.git}
 
 # A git hook exports these, and git would then work on the repository of the app.

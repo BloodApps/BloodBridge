@@ -26,7 +26,7 @@ priv fn nav_id(page: bridge.Page) -> ui.Id {
 }
 
 // The `ui` id of the button that tries the service again.
-priv fn retry_id() -> ui.Id { root_id().child("frame").child("main").child("body").child("across").child("page").child("failed").child("room").child("retry").child("action") }
+priv fn retry_id() -> ui.Id { root_id().child("frame").child("main").child("body").child("across").child("page").child("overview").child("failed").child("room").child("retry").child("action") }
 
 test "no text is empty, untranslated or written with a sharp s" {
     // These are the same word in both languages.
