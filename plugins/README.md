@@ -214,7 +214,7 @@ After an update, `add` fails with `Changed`. Ask the user if `p.new_rights(old)`
 
 ## Time
 
-The limits bound the work of a plugin, not the time it takes. The worst case measured for one `before` with 20 hostile plugins was about 2 seconds, or 100 ms for each; most runs of the worst scripts took about 1 second. This was a release build with Blood 0.0.26 on Linux x86-64 (a virtual machine with 4 Intel Xeon cores at 2.3 GHz), with app functions that return at once and without `data`. Other scripts, data or computers may take longer.
+The limits bound the work of a plugin, not the time it takes. The worst case measured for one `before` with 20 hostile plugins was between 2 and 4 seconds, or up to 200 ms for each; most runs of the worst scripts took about 1 second. This was a release build with Blood 0.0.26 on Linux x86-64 (a virtual machine with 4 Intel Xeon cores at 2.3 GHz), with app functions that return at once and without `data`. Other scripts, data or computers may take longer.
 
 ## Errors
 
