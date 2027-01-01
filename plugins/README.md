@@ -78,7 +78,7 @@ It takes up to 8 arguments: `nil`, booleans, numbers and UTF-8 text of at most 6
 
 ### What the script can use
 
-The script runs in the [`lua` package of Blood](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/lua), a Lua 5.1 interpreter. `io`, `os`, `require`, `load`, `dofile`, `debug`, `package` and coroutines do not exist.
+The script runs in the [`lua` package of Blood](https://github.com/anomalyco/blood/tree/v0.0.30/pkg/lua), a Lua 5.1 interpreter. `io`, `os`, `require`, `load`, `dofile`, `debug`, `package` and coroutines do not exist.
 
 - Every call starts from nothing: globals are not kept between calls.
 - `print` shows nothing, but what it is given still counts against the memory limit.
@@ -254,4 +254,4 @@ Nothing in this table stops the action. It is listed in `problems`, with the plu
 ## Not covered
 
 - A bug in the interpreter that traps would end the app; Blood cannot catch a trap. No such case is known.
-- The package was tested with Blood 0.0.26, and with 0.0.28 as a dependency of another workspace, on Linux x86-64 only. Android was not checked.
+- The package was tested with Blood 0.0.30 on Linux x86-64 only. Android was not checked.
