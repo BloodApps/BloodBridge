@@ -52,3 +52,9 @@ test "a plain line shows at least one character" {
         assert is_plain_line(text, 80)
     }
 }
+
+// The interpreter's compile errors hold none of a script's text today, so a script cannot
+// show this from outside.
+test "the detail of a bad script is cleaned" {
+    assert bad_script("a\u{1b}\nb\u{202e}") == AddError.BadScript { detail: "a b" }
+}

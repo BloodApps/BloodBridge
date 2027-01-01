@@ -2,7 +2,7 @@
 
 BloodBridge is a planned Linux desktop app that will give people who use [Blood apps](https://bloodapps.org) one place for their account, API keys and connectors.
 
-**Status: in development.** So far there is the [window](docs/window.md), `bloodbridge`, in English and German and in dark and light, and the [background service](docs/service.md), `bloodbridged`, which keeps running when the window is closed. Accounts, keys, models, apps and connectors cannot be added yet, so those pages are empty. There is no release yet.
+**Status: in development.** So far there is the [window](docs/window.md), `bloodbridge`, in English and German and in dark and light, and the [background service](docs/service.md), `bloodbridged`, which keeps running when the window is closed. Accounts, keys, models, apps and connectors cannot be added yet, so those pages are empty. There is no release yet. The repository also holds a [package that runs plugins](plugins/README.md) for Blood apps; BloodBridge itself does not use it.
 
 ## Systems
 
